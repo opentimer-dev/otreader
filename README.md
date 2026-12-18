@@ -214,8 +214,9 @@ ERROR: Invalid configuration in config.yaml:
 | `application.read_log` | true | Log every tag read to `data/reads` (§10) |
 | `application.read_log_min_free_mb` | 500 | Pause the read log below this much free disk space |
 | `application.log_level`, `log_file`, `log_rotation` | INFO, otreader.log, internal | `internal` rotates by size; `external` is logrotate-friendly |
-| `application.auto_start_inventory` | false | Start inventory on first boot |
-| `application.resume_inventory_on_restart` | true | Restore the "inventory running" state after a restart or crash |
+| `application.race_recovery_minutes` | 10 | Restarting within this time of the last activity resumes the race; later, a new race is assumed (§10). 0 = always a new race |
+| `application.auto_start_inventory` | true | New race: start reading |
+| `application.resume_inventory_on_restart` | true | Resumed race: start reading again if it was running |
 | `timing.cooldown_seconds` | 300 | Per-tag cooldown after an accepted event |
 | `timing.start_last_read_window_seconds` | 3.0 | Start line, before the race start: how long a tag must be silent before its last read is reported |
 | `timing.finish_estimation_window_seconds` | 2.0 | How long a tag must be silent before its finish pass is finalised |
@@ -253,8 +254,8 @@ On startup OTReader:
 6. Starts the reader supervisor.
 
 If the reader is unreachable, the application still starts, reports `reconnect_wait`, and keeps
-retrying with backoff. Once connected, OTReader resumes inventory automatically if it was
-running before the restart.
+retrying with backoff. Whether it resumes an interrupted race or begins a new one depends on how
+long ago the last activity was (§10, "Restarting during a race").
 
 **Web page.** Open `http://<host>:<api.port>/` in a browser for the operator page:
 
@@ -265,11 +266,13 @@ running before the restart.
 * **Control:** connect, reconnect and disconnect; choose the **Start line** or **Finish line**
   profile, with the settings the reader actually accepted; **Start reading** and
   **Stop reading**. Actions that interrupt timing ask for confirmation.
-* **Antenna test:** the same test as the console client. It shows a peak meter for each antenna
+* **Antenna test:** **Start antenna test** and **Stop antenna test** in the Control section run the
+  same test as the console client (§14). Timing controls are locked while it runs.
+* **Live status:** always active, whether timing or testing. It shows a peak meter for each antenna
   (dark green track = connected, bright green bar = current read held for 1 s, bright green mark
-  = session peak), whether each antenna has seen a tag, read and tag counts, and recent reads.
-  Timing controls are locked while the test runs. Click the chevron next to the panel title to
-  collapse the panel; the choice is remembered, and the running/inactive status stays visible.
+  = peak since reset), whether each antenna has seen a tag, read and tag counts, and recent reads.
+  **Reset** clears the peaks and counts for everyone viewing; starting an antenna test does too.
+  Click the chevron next to the panel title to collapse it; the choice is remembered.
 * **Recent timing events.** **Clear** empties this list in your browser only. The event log on the
   server is never deleted from the page, so export, rewind/replay and callbacks are unaffected.
   New events appear as they arrive, and **Show all** brings the earlier ones back.
@@ -428,8 +431,9 @@ This mode is for dense populations: hundreds of tags in the field at the gun.
 * **A late press** leaves earlier crossings correct (last reads); people still at the line are
   timed at the press. **An early press** times waiting people too early and starts their cooldown:
   press **Reset** at once, and last-read timing resumes.
-* **Reset before each race.** The start survives a restart of OTReader. It is cleared by **Reset**
-  (`POST /api/v1/race/reset`) or by changing mode.
+* **Reset before each race** with **Reset** (`POST /api/v1/race/reset`). Changing mode also clears the
+  start, and so does starting OTReader 10 minutes or more after the last activity. A quicker restart,
+  for example after a power failure, keeps it (§10).
 * **Every read is logged** (§10), including reads ignored during cooldown, so a start can be worked
   out again even after a wrong press (§10, "Rebuilding a start").
 
@@ -689,6 +693,13 @@ per-client: they never change history or other clients' positions, and they expi
 | GET | `/callback/queue?status=undelivered\|pending\|failed\|delivered\|all` | Attempts, next attempt, last error, HTTP status |
 | POST | `/callback/retry` | `{"event_ids": [...]?, "include_pending": false}`; resets failed (and optionally pending) callbacks for an immediate retry |
 
+### Live status
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/live` | Per antenna, in every mode: last RSSI and its age, peak RSSI, reads, unique tags; plus the 12 newest reads |
+| POST | `/live/reset` | Clear the live view. Timing, events and logs are unaffected |
+
 ### Test mode
 
 | Method | Path | Description |
@@ -744,6 +755,28 @@ Everything except the raw read log (below) is stored in SQLite (`data/otreader.d
 
 `GET /api/v1/system/status` → `persistence` shows `last_successful_write`,
 `last_inventory_snapshot`, errors and the startup recovery report.
+
+### Restarting during a race
+
+At start-up OTReader looks at `data/race_state.json`, which records the race start and the time of the
+last activity (a tag read for timing, or **Start race**):
+
+| Last activity | What happens |
+|---|---|
+| Less than 10 minutes ago (`race_recovery_minutes`) | **Resume.** The race start, tag cooldowns and reading are restored as they were. If reading was stopped, it stays stopped. The web page shows "recovered after a restart" |
+| 10 minutes ago or more, or no usable file | **New race.** The race is not started, tags and cooldowns are cleared, and reading starts |
+
+The operating mode, event log and raw read log are kept in both cases.
+
+**To force a new race,** for example when testing, stop OTReader first, then delete the file:
+
+```bash
+rm data/race_state.json          # data/mock/race_state.json with config.mock.yaml
+```
+
+The file is saved at once when the race is started or reset, and every `persistence_interval` (5 s)
+while tags are read. The 10 minutes depend on the host clock: a Raspberry Pi without a time source can
+boot with an old time and resume a race it should not. Check the web page, and press **Reset** if so.
 
 ### Raw read log
 
@@ -820,7 +853,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 
 ```bash
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest            # 260 tests, ~65 s, no hardware needed
+.venv/bin/python -m pytest            # 265 tests, ~65 s, no hardware needed
 ```
 
 | Test file | Coverage |
@@ -1212,8 +1245,8 @@ app/
   llrp/       transport.py, client.py, capabilities.py, configuration.py, events.py, simulator.py,
               mock_reader.py
   timing/     processor.py, finish_estimator.py, cooldown.py, inventory.py, test_mode.py, calibration.py,
-              rebuild_start.py
-  persistence/ repository.py, recovery.py, read_log.py
+              rebuild_start.py, live_status.py
+  persistence/ repository.py, recovery.py, read_log.py, race_state.py
   callbacks/  dispatcher.py, url_validation.py
 tests/        unit + integration (simulator), hardware/ (opt-in)
 deploy/       otreader.service, logrotate.conf

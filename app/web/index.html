@@ -66,7 +66,7 @@
   button.collapser:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .chev { transition: transform 150ms ease; }
   .collapsed .chev { transform: rotate(-90deg); }
-  .collapsed #test-body { display: none; }
+  .collapsed #live-body { display: none; }
   .card.collapsed h2 { margin-bottom: 0; }
   .h2-actions { margin-left: auto; display: flex; gap: 6px; text-transform: none; letter-spacing: normal; }
   .h2-note { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; }
@@ -112,6 +112,11 @@
       <button id="btn-race-reset">Reset</button>
       <span id="race-note" class="muted"></span>
     </div>
+    <div class="row"><span class="label">Antenna test</span>
+      <button id="btn-test-start" class="primary">Start antenna test</button>
+      <button id="btn-test-stop" class="danger">Stop antenna test</button>
+      <span class="muted">Pauses timing; test reads never create events</span>
+    </div>
     <div class="row"><span class="label">Reader clock</span>
       <button id="btn-sync-time" title="Set the reader's clock from this server's clock (not allowed while reading)">Set reader clock</button>
       <span id="sync-note" class="muted"></span>
@@ -128,32 +133,30 @@
     <details><summary>Reader capabilities</summary><dl id="caps-info"></dl></details>
   </section>
 
-  <section class="card wide" id="test-card">
+  <section class="card wide" id="live-card">
     <h2>
-      <button id="test-toggle" class="collapser" aria-expanded="true" aria-controls="test-body" title="Collapse / expand">
+      <button id="live-toggle" class="collapser" aria-expanded="true" aria-controls="live-body" title="Collapse / expand">
         <svg class="chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        Antenna test
+        Live status
       </button>
-      <span id="test-pill" class="pill">inactive</span>
+      <span id="live-pill" class="pill">not reading</span>
+      <span class="h2-actions">
+        <button id="btn-live-reset" class="small" title="Clear the peaks, counts and recent reads shown here, for everyone viewing. Timing and logs are unaffected.">Reset</button>
+      </span>
     </h2>
-    <div id="test-body">
-    <div class="row">
-      <button id="btn-test-start" class="primary">Start antenna test</button>
-      <button id="btn-test-stop" class="danger">Stop antenna test</button>
-      <span class="muted">Test reads never create timing events. Timing reading pauses during the test and resumes afterwards.</span>
-    </div>
-    <div id="test-summary" class="testbig muted">Start the test, then pass a tag over each antenna.</div>
+    <div id="live-body">
+    <div id="live-summary" class="testbig muted">Waiting for reads.</div>
     <div class="legend">
       <span><span class="sw" style="background:var(--track-on)"></span>connected</span>
       <span><span class="sw" style="background:var(--track-off)"></span>not connected</span>
       <span><span class="sw" style="background:var(--meter)"></span>current read</span>
-      <span><span class="sw" style="background:var(--meter);width:3px;box-shadow:0 0 6px var(--meter)"></span>&nbsp;session peak</span>
+      <span><span class="sw" style="background:var(--meter);width:3px;box-shadow:0 0 6px var(--meter)"></span>&nbsp;peak since reset</span>
     </div>
     <div class="scroll"><div id="meters" class="meters"></div></div>
-    <details open><summary>Recent test reads</summary>
+    <details open><summary>Recent reads</summary>
       <div class="scroll"><table>
-        <thead><tr><th>Time (UTC)</th><th>Antenna</th><th>EPC</th><th class="num">RSSI</th><th class="num">Phase</th><th class="num">Doppler</th></tr></thead>
-        <tbody id="test-reads"></tbody>
+        <thead><tr><th>Time (UTC)</th><th>Antenna</th><th>EPC</th><th class="num">RSSI</th><th class="num">Phase</th><th class="num">Doppler</th><th>Type</th></tr></thead>
+        <tbody id="live-reads"></tbody>
       </table></div>
     </details>
     </div>
@@ -184,7 +187,7 @@ const HOLD_MS = 1000;                      // current-read bar holds this long a
 const S = {
   status: null, caps: null, busy: false, key: loadKey(),
   lastConnectedAt: undefined,
-  test: { active: false, after: 0, current: {}, summary: null, reads: [], startedAt: null },
+  live: null, liveCollapsed: false,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -283,10 +286,6 @@ async function refreshStatus() {
   $("hdr-addr").textContent = st.host ? st.host + ":" + st.port : "no reader address yet";
   renderReader();
   renderControls();
-  const wasActive = S.test.active;
-  S.test.active = !!st.test_mode_active;
-  if (S.test.active && !wasActive) startTestLoop();
-  if (!S.test.active) $("test-pill").replaceWith(Object.assign(pill("inactive", ""), { id: "test-pill" }));
 }
 
 async function refreshCaps(force) {
@@ -379,7 +378,7 @@ function renderControls() {
   $("btn-race-start").disabled = !st || race.started || !!S.raceBusy;
   $("btn-race-reset").disabled = !race.started || !!S.raceBusy;
   $("race-note").textContent = race.started
-    ? `Started ${race.started_at.slice(0, 10)} ${fmtTime(race.started_at)} UTC · timing each tag's first read`
+    ? `Started ${race.started_at.slice(0, 10)} ${fmtTime(race.started_at)} UTC${race.recovered ? " (recovered after a restart)" : ""} · timing each tag's first read`
     : "Not started · timing each tag's last read, no cooldown";
   $("btn-sync-time").disabled = busy || reading || testing;
   $("sync-note").textContent = reading || testing ? "stop reading to set the clock" : "";
@@ -434,12 +433,10 @@ for (const b of [$("btn-mode-start"), $("btn-mode-finish")]) {
     if (r && r.applied_to_reader === false) toast("Reader not connected: the profile will be applied when it connects.", "info", 7000);
   };
 }
-$("btn-test-start").onclick = async () => {
+$("btn-test-start").onclick = () => {
   if (S.status && S.status.inventorying &&
       !confirm("Timing reading is running. The antenna test pauses it (no timing events are recorded during the test) and resumes it when the test stops. Continue?")) return;
-  resetTest();
-  const r = await operate("Start antenna test", () => api("POST", "/test/start"));
-  if (r) startTestLoop();
+  operate("Start antenna test", () => api("POST", "/test/start"));
 };
 $("btn-test-stop").onclick = () => operate("Stop antenna test", () => api("POST", "/test/stop"));
 $("btn-sync-time").onclick = async () => {
@@ -449,42 +446,31 @@ $("btn-sync-time").onclick = async () => {
 };
 $("btn-key").onclick = () => { S.keyDeclined = false; askKey(""); };
 
-// Collapsible antenna test panel (state remembered per browser).
-function setTestCollapsed(collapsed) {
-  $("test-card").classList.toggle("collapsed", collapsed);
-  $("test-toggle").setAttribute("aria-expanded", String(!collapsed));
-  try { localStorage.setItem("otreader.testCollapsed", collapsed ? "1" : "0"); } catch {}
+// Collapsible live status panel (state remembered per browser).
+function setLiveCollapsed(collapsed) {
+  S.liveCollapsed = collapsed;
+  $("live-card").classList.toggle("collapsed", collapsed);
+  $("live-toggle").setAttribute("aria-expanded", String(!collapsed));
+  try { localStorage.setItem("otreader.liveCollapsed", collapsed ? "1" : "0"); } catch {}
 }
-$("test-toggle").onclick = () => setTestCollapsed(!$("test-card").classList.contains("collapsed"));
-try { setTestCollapsed(localStorage.getItem("otreader.testCollapsed") === "1"); } catch {}
+$("live-toggle").onclick = () => setLiveCollapsed(!S.liveCollapsed);
+try { setLiveCollapsed(localStorage.getItem("otreader.liveCollapsed") === "1"); } catch {}
 
-// ------------------------------------------------------------------ antenna test + peak meter
-function resetTest() { S.test.after = 0; S.test.current = {}; S.test.summary = null; S.test.reads = []; S.test.startedAt = Date.now(); }
-
-let testTimer = null;
-function startTestLoop() {
-  if (testTimer) return;
-  if (!S.test.startedAt) S.test.startedAt = Date.now();
-  const tick = async () => {
-    testTimer = null;
-    try {
-      const d = await api("GET", `/test/reports?after_sequence=${S.test.after}&limit=1000`);
-      const now = Date.now();
-      for (const r of d.reports) {
-        if (r.antenna !== null && r.rssi !== null) S.test.current[r.antenna] = { rssi: r.rssi, at: now };
-        S.test.reads.push(r);
-      }
-      S.test.reads = S.test.reads.slice(-12);
-      S.test.after = d.next_after_sequence;
-      S.test.summary = d.summary;
-      S.test.active = d.test_mode_active;
-      renderMeters(); renderTestReads();
-    } catch (e) { /* transient; status polling reports connectivity */ }
-    if (S.test.active) testTimer = setTimeout(tick, 250);
-    else { renderMeters(); S.test.startedAt = null; }
-  };
-  tick();
+// ------------------------------------------------------------------ live status + peak meter
+async function refreshLive() {
+  try { S.live = await api("GET", "/live"); } catch { S.live = null; }
+  renderLive();
 }
+async function liveLoop() {
+  const watching = !document.hidden && !S.liveCollapsed;
+  if (watching) await refreshLive();
+  setTimeout(liveLoop, watching && S.live ? 250 : 1000);
+}
+$("btn-live-reset").onclick = async () => {
+  try { S.live = await api("POST", "/live/reset"); renderLive(); }
+  catch (e) { toast("Reset failed: " + e.message, "error", 9000); }
+};
+function renderLive() { renderMeters(); renderLiveReads(); }
 
 const pct = (rssi) => Math.max(0, Math.min(100, ((rssi - METER_MIN) / (METER_MAX - METER_MIN)) * 100));
 
@@ -492,32 +478,31 @@ function antennaList() {
   const c = S.caps || {};
   const m = new Map((c.antennas || []).map((a) => [a.antenna_id, a.connected]));
   for (let i = 1; i <= (c.max_antennas || 0); i++) if (!m.has(i)) m.set(i, null);
-  for (const a of ((S.test.summary || {}).per_antenna || [])) if (a.antenna !== null && !m.has(a.antenna)) m.set(a.antenna, null);
+  for (const a of ((S.live || {}).per_antenna || [])) if (a.antenna !== null && !m.has(a.antenna)) m.set(a.antenna, null);
   return [...m.entries()].sort((a, b) => a[0] - b[0]);
 }
 
 function renderMeters() {
   const box = $("meters"); if (!box) return;
-  const per = new Map((((S.test.summary || {}).per_antenna) || []).map((a) => [a.antenna, a]));
-  const now = Date.now();
+  const per = new Map(((S.live || {}).per_antenna || []).map((a) => [a.antenna, a]));
   const cells = [el("span", { class: "muted" }, ""), el("span", { class: "muted" }, "Signal (dBm)"),
     ...["Now", "Peak", "Reads", "Tags", "Tag seen"].map((h) => el("span", { class: "muted", style: "font-size:12px" }, h))];
   let seenCount = 0;
   const ants = antennaList();
   for (const [id, connected] of ants) {
     const s = per.get(id) || {};
-    const cur = S.test.current[id] && now - S.test.current[id].at <= HOLD_MS ? S.test.current[id].rssi : null;
+    const cur = s.last_rssi !== null && s.last_rssi !== undefined && s.last_read_age_ms <= HOLD_MS ? s.last_rssi : null;
     const seen = (s.reads || 0) > 0; if (seen) seenCount++;
     const meter = el("div", { class: "meter" + (connected ? " on" : ""), title: connected === false ? "disconnected" : connected ? "connected" : "connection unknown" });
     const fill = el("div", { class: "fill" }); fill.style.width = cur === null ? "0%" : Math.max(1, pct(cur)) + "%";
     const peak = el("div", { class: "peak" });
-    if (s.rssi_max !== null && s.rssi_max !== undefined) { peak.style.display = "block"; peak.style.left = pct(s.rssi_max) + "%"; }
+    if (s.peak_rssi !== null && s.peak_rssi !== undefined) { peak.style.display = "block"; peak.style.left = pct(s.peak_rssi) + "%"; }
     meter.append(fill, peak);
     cells.push(
       el("span", {}, `Antenna ${id}`, connected === false ? el("span", { class: "pill bad", style: "margin-left:6px" }, "disconnected") : ""),
       meter,
       el("span", { class: "mono num" }, cur === null ? "—" : cur.toFixed(1)),
-      el("span", { class: "mono num" }, s.rssi_max === null || s.rssi_max === undefined ? "—" : s.rssi_max.toFixed(1)),
+      el("span", { class: "mono num" }, s.peak_rssi === null || s.peak_rssi === undefined ? "—" : s.peak_rssi.toFixed(1)),
       el("span", { class: "mono num" }, s.reads || 0),
       el("span", { class: "mono num" }, s.unique_tags || 0),
       el("span", { class: seen ? "seen-yes" : "seen-no" }, seen ? "YES" : "no"));
@@ -527,25 +512,24 @@ function renderMeters() {
   cells.push(el("span"), scale, el("span"), el("span"), el("span"), el("span"), el("span"));
   box.replaceChildren(...cells);
 
-  const sum = S.test.summary;
-  if (S.test.active) {
-    const secs = S.test.startedAt ? Math.round((now - S.test.startedAt) / 1000) : 0;
-    $("test-summary").textContent = `${seenCount} of ${ants.length} antennas have seen a tag · ${sum ? sum.unique_tags : 0} unique tag(s) · ${sum ? sum.total_reads : 0} reads · ${secs} s`;
-    $("test-summary").className = "testbig";
-    $("test-pill").replaceWith(Object.assign(pill("running", "warn"), { id: "test-pill" }));
-  } else if (sum) {
-    $("test-summary").textContent = `Last test: ${seenCount} of ${ants.length} antennas saw a tag · ${sum.unique_tags} unique tag(s) · ${sum.total_reads} reads`;
-    $("test-summary").className = "testbig muted";
-  }
+  const live = S.live, testing = live && live.test_mode_active;
+  $("live-pill").replaceWith(Object.assign(
+    !live ? pill("no data", "bad") : testing ? pill("antenna test", "warn") : live.reading ? pill("reading", "good") : pill("not reading", ""),
+    { id: "live-pill" }));
+  $("live-summary").textContent = live
+    ? `${seenCount} of ${ants.length} antennas have seen a tag · ${live.unique_tags} unique tag(s) · ${live.total_reads} reads since ${live.since.slice(11, 19)} UTC`
+    : "Live status is not available.";
+  $("live-summary").className = live && live.reading ? "testbig" : "testbig muted";
 }
 
-function renderTestReads() {
-  const rows = S.test.reads.slice().reverse().map((r) => el("tr", {},
+function renderLiveReads() {
+  const rows = ((S.live || {}).recent_reads || []).map((r) => el("tr", {},
     el("td", { class: "mono" }, fmtTime(r.timestamp)), el("td", {}, dash(r.antenna)), el("td", { class: "mono" }, r.epc),
     el("td", { class: "num mono" }, fmtRssi(r.rssi)),
     el("td", { class: "num mono" }, r.phase_angle_deg === null ? "—" : r.phase_angle_deg.toFixed(0) + "°"),
-    el("td", { class: "num mono" }, r.doppler_hz === null ? "—" : r.doppler_hz.toFixed(1) + " Hz")));
-  $("test-reads").replaceChildren(...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 6, class: "muted" }, "No test reads yet."))]));
+    el("td", { class: "num mono" }, r.doppler_hz === null ? "—" : r.doppler_hz.toFixed(1) + " Hz"),
+    el("td", {}, r.purpose === "test" ? pill("test", "warn") : "timing")));
+  $("live-reads").replaceChildren(...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 7, class: "muted" }, "No reads yet."))]));
 }
 
 // ------------------------------------------------------------------ events
@@ -595,11 +579,10 @@ $("btn-events-showall").onclick = async () => { S.eventsCleared = null; saveClea
 
 async function refreshAll() { await refreshStatus(); await refreshCaps(true); await refreshEvents(); }
 refreshAll();
-renderMeters(); renderTestReads();
+liveLoop();
 setInterval(refreshStatus, 1000);
 setInterval(refreshEvents, 3000);
 setInterval(() => refreshCaps(true), 5000);   // antenna connect/disconnect events
-setInterval(() => { if (!S.test.active) return; renderMeters(); }, 250);  // decay current bars between polls
 </script>
 </body>
 </html>

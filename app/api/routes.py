@@ -500,6 +500,25 @@ async def callback_retry(svc: Svc, body: S.CallbackRetryRequest | None = None) -
     return {"ok": True, "message": msg, "details": {"scheduled": n}}
 
 
+# ======================================================================= live status
+
+
+@router.get('/live', tags=['live status'], summary='Live antenna activity')
+async def live_status(svc: Svc) -> dict[str, Any]:
+    """What each antenna is reading, in every mode including the antenna test: last RSSI and its age,
+    peak RSSI, reads and unique tags since the last reset, plus the newest reads (newest first)."""
+    return {'reading': svc.reader.status()['inventorying'] or svc.reader.status()['test_mode_active'],
+            'test_mode_active': svc.reader.status()['test_mode_active'], **svc.live.view()}
+
+
+@router.post('/live/reset', tags=['live status'], summary='Reset live antenna activity')
+async def live_reset(svc: Svc) -> dict[str, Any]:
+    """Clears the peaks, counts and recent reads of the live view, for every viewer.  Timing, events
+    and the raw read log are not affected.  Starting an antenna test also resets the view."""
+    svc.live.reset()
+    return await live_status(svc)
+
+
 # ======================================================================= test mode
 
 
@@ -510,6 +529,7 @@ async def test_start(svc: Svc) -> dict[str, Any]:
     inventory, never create events, never apply cooldown and never trigger callbacks."""
     if not svc.reader.status()["test_mode_active"]:
         svc.test_buffer.reset(svc.clock.now_us())
+        svc.live.reset()  # the test starts with no antenna seen
     status_ = await svc.reader.start_test()
     return {"test_mode_active": True, "reader": status_}
 

@@ -75,8 +75,10 @@ application:
   persistence_interval: 5         # inventory snapshot interval (s)
   read_log: true                  # log every tag read to data_directory/reads, one CSV per UTC day (never deleted)
   read_log_min_free_mb: 500       # pause the read log below this much free disk, to protect the database
-  auto_start_inventory: false     # start inventory on first boot
-  resume_inventory_on_restart: true
+  race_recovery_minutes: 10       # restart within this time of the last read: resume the race; later: new race
+                                  # (to force a new race, stop OTReader and delete race_state.json in data_directory)
+  auto_start_inventory: true      # new race: start reading
+  resume_inventory_on_restart: true   # resumed race: start reading again if it was reading
 
 timing:
   cooldown_seconds: 300

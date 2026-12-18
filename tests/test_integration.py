@@ -18,7 +18,7 @@ import pytest
 from pyllrp import pyllrp as P
 
 from app.llrp.configuration import ROSPEC_ID_FINISH_LINE, ROSPEC_ID_START_LINE, ROSPEC_ID_TEST
-from app.llrp.simulator import SimulatedReader, SimulatorOptions
+from app.llrp.simulator import SimTagRead, SimulatedReader, SimulatorOptions
 from app.main import create_app
 from app.services import Services
 from conftest import make_config, wait_for
@@ -160,8 +160,6 @@ async def test_start_line_mode_via_api(tmp_path, sim):
         assert (await client.post('/api/v1/race/start')).json()['changed']
         # Dense start: many tags at once, one event each, reader timestamps preserved.
         now = reader_now(sim)
-        from app.llrp.simulator import SimTagRead
-
         reads = [SimTagRead(epc=f"3008{i:020X}", antenna=1 + i % 2, rssi=-55, timestamp_us=now + i) for i in range(200)]
         reads += reads[:50]  # repeated reads of the same tags
         await sim.inject_reads(reads, per_report=10)
@@ -483,7 +481,7 @@ async def test_race_start_api(tmp_path, sim):
         assert r.status_code == 409 and 'start_line' in r.json()['error']['message']
         await client.put('/api/v1/reader/mode', json={'mode': 'start_line'})
         assert (await client.get('/api/v1/race')).json() == {
-            'started': False, 'started_at': None, 'source': None, 'start_line_timing': 'last_read'}
+            'started': False, 'started_at': None, 'source': None, 'recovered': False, 'start_line_timing': 'last_read'}
         first = (await client.post('/api/v1/race/start')).json()
         assert first['started'] and first['changed'] and first['source'] == 'api'
         again = (await client.post('/api/v1/race/start')).json()
@@ -499,22 +497,100 @@ async def test_race_start_api(tmp_path, sim):
         assert not (await client.get('/api/v1/race')).json()['started']
 
 
-async def test_restart_keeps_the_race_state_and_never_adds_cooldowns_before_it(tmp_path, sim):
-    mode = {'application': {'mode': 'start_line'}}
-    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
-        await connected(svc)
-        await client.post('/api/v1/reader/start')
+START = {'application': {'mode': 'start_line', 'auto_start_inventory': True}}
+
+
+async def run_a_race(tmp_path, sim):
+    """One tag waiting (no cooldown), then the race start and the tag's start (cooldown)."""
+    async with running(tmp_path, sim.port, **START) as (svc, client, _):
+        await wait_for(lambda: svc.reader.inventorying and sim.active_rospec(), timeout=10)
         await sim.inject_read(EPC)
         await wait_for(svc.repo.event_count)
-    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
-        assert not svc.inventory.in_cooldown(EPC)
-        await wait_for(lambda: sim.active_rospec())
-        started = (await client.post('/api/v1/race/start')).json()['started_at']
+        race = (await client.post('/api/v1/race/start')).json()
         await sim.inject_read(EPC)
         await wait_for(lambda: svc.inventory.in_cooldown(EPC))
-    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
-        race = (await client.get('/api/v1/race')).json()
-        assert race['started'] and race['started_at'] == started
+    return race
+
+
+def age_race_state(tmp_path, minutes):
+    path = tmp_path / 'data' / 'race_state.json'
+    data = json.loads(path.read_text())
+    data['last_activity_us'] -= int(minutes * 60e6)
+    path.write_text(json.dumps(data))
+
+
+async def test_quick_restart_resumes_the_race(tmp_path, sim):
+    race = await run_a_race(tmp_path, sim)
+    age_race_state(tmp_path, 9.5)
+    async with running(tmp_path, sim.port, **START) as (svc, client, _):
+        now = (await client.get('/api/v1/race')).json()
+        assert now['started'] and now['recovered'] and now['started_at'] == race['started_at']
         assert svc.inventory.in_cooldown(EPC)
-        methods = [e['estimation_method'] for e in await events(client, order_by='sequence')]
-        assert methods == ['last_observation', 'first_observation']
+        await wait_for(lambda: svc.reader.inventorying, timeout=10)
+        await client.post('/api/v1/reader/stop')
+    async with running(tmp_path, sim.port, **START) as (svc, client, _):
+        await connected(svc)
+        assert not svc.reader.inventorying  # resumes as it was left: stopped
+
+
+@pytest.mark.parametrize('how', ['10 minutes', 'deleted', 'damaged'])
+async def test_otherwise_a_new_race_is_assumed(tmp_path, sim, how):
+    await run_a_race(tmp_path, sim)
+    path = tmp_path / 'data' / 'race_state.json'
+    if how == '10 minutes':
+        age_race_state(tmp_path, 10)
+    elif how == 'deleted':
+        path.unlink()
+    else:
+        path.write_text('{"last_act')
+    async with running(tmp_path, sim.port, **START) as (svc, client, _):
+        assert (await client.get('/api/v1/race')).json() == {
+            'started': False, 'started_at': None, 'source': None, 'recovered': False, 'start_line_timing': 'last_read'}
+        assert not svc.inventory.in_cooldown(EPC) and len(svc.inventory) == 0
+        assert svc.reader.mode.value == 'start_line' and await svc.repo.event_count() == 2  # mode and events are kept
+        await wait_for(lambda: svc.reader.inventorying, timeout=10)
+        if how == '10 minutes':
+            assert json.loads(path.read_text())['race'] is None
+            await client.post('/api/v1/reader/disconnect')
+
+
+async def test_race_start_is_on_disk_at_once(tmp_path, sim):
+    """A power failure right after the trigger must not lose it."""
+    async with running(tmp_path, sim.port, application={'mode': 'start_line', 'persistence_interval': 3600}) as (
+            svc, client, _):
+        await connected(svc)
+        race = (await client.post('/api/v1/race/start')).json()
+        saved = json.loads((tmp_path / 'data' / 'race_state.json').read_text())
+        assert saved['last_activity'] == race['started_at'] and saved['race']['source'] == 'api'
+        await client.post('/api/v1/race/reset')
+        assert json.loads((tmp_path / 'data' / 'race_state.json').read_text())['race'] is None
+
+
+async def test_live_status_covers_timing_and_antenna_test(tmp_path, sim):
+    async with running(tmp_path, sim.port) as (svc, client, _):
+        await connected(svc)
+        live = (await client.get('/api/v1/live')).json()
+        assert live['reading'] is False and live['per_antenna'] == live['recent_reads'] == []
+        await client.post('/api/v1/reader/start')
+        await sim.inject_read(EPC, antenna=1, rssi=-40.5)
+        await sim.inject_read(EPC, antenna=1, rssi=-52.0)
+        await sim.inject_read('3008' + '0' * 19 + '7', antenna=2, rssi=-60.0)
+        await wait_for(lambda: svc.live.view()['total_reads'] == 3)
+        live = (await client.get('/api/v1/live')).json()
+        assert live['reading'] and not live['test_mode_active'] and live['unique_tags'] == 2
+        first = live['per_antenna'][0]
+        assert 0 <= first.pop('last_read_age_ms') < 5000
+        assert first == {'antenna': 1, 'reads': 2, 'unique_tags': 1, 'last_rssi': -52.0, 'peak_rssi': -40.5}
+        assert [(r['antenna'], r['purpose']) for r in live['recent_reads']] == [(2, 'timing'), (1, 'timing'), (1, 'timing')]
+
+        await client.post('/api/v1/test/start')  # starts with a clean view
+        await sim.inject_read(EPC, antenna=2)
+        await wait_for(lambda: svc.live.view()['total_reads'] == 1)
+        live = (await client.get('/api/v1/live')).json()
+        assert live['test_mode_active'] and live['recent_reads'][0]['purpose'] == 'test'
+
+        await client.post('/api/v1/test/stop')
+        await sim.inject_reads([SimTagRead(epc=EPC)] * 50)
+        await wait_for(lambda: svc.live.view()['total_reads'] == 51)
+        assert len(svc.live.view()['recent_reads']) == 12
+        assert (await client.post('/api/v1/live/reset')).json()['total_reads'] == 0

@@ -17,7 +17,8 @@ def make_config(tmp_path: Path, port: int = 5084, **sections: dict[str, Any]) ->
         "reader": {"host": "127.0.0.1", "host_file": None, "port": port, "reconnect_interval": 0.2, "reconnect_max_interval": 1.0,
                    "connection_timeout": 3, "keepalive_interval_ms": 0,
                    "time_sync": {"enabled": False}},  # never SSH to localhost from tests
-        "application": {"data_directory": str(tmp_path / "data"), "log_file": None, "persistence_interval": 0.2},
+        "application": {"data_directory": str(tmp_path / "data"), "log_file": None, "persistence_interval": 0.2,
+                        "auto_start_inventory": False},
         "timing": {"finish_estimation_window_seconds": 0.3, "start_last_read_window_seconds": 0.5, "cooldown_seconds": 300},
         "callbacks": {"retry_delay_seconds": 0.01, "retry_max_delay_seconds": 0.05},
     }

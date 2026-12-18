@@ -18,11 +18,14 @@ from app.config import AppConfig, OperatingMode
 from app.llrp.client import ReaderManager, ReaderStateError
 from app.llrp.transport import LLRPConnection
 from app.models import Observation, ReportPurpose, TimingEvent
+from app.persistence.race_state import FILENAME as RACE_STATE_FILENAME
+from app.persistence.race_state import RaceState
 from app.persistence.read_log import ReadLog
 from app.persistence.recovery import prepare_database, recover_state
 from app.persistence.repository import Repository
 from app.timing.cooldown import CooldownTracker
 from app.timing.inventory import Inventory
+from app.timing.live_status import LiveStatus
 from app.timing.processor import TimingEngine
 from app.timing.test_mode import TestReportBuffer
 
@@ -50,10 +53,14 @@ class Services:
         self.cooldown = CooldownTracker(config.timing.cooldown_seconds, self.clock)
         self.inventory = Inventory(self.cooldown, self.clock)
         self.test_buffer = TestReportBuffer(config.test_mode.buffer_size)
+        self.live = LiveStatus(self.clock)
         self.dispatcher = CallbackDispatcher(config.callbacks, self.repo, self.clock, http_client_factory)
         self.engine = TimingEngine(
             config.timing, self.inventory, self.clock, self._commit, self._on_committed, self.test_buffer
         )
+        self.race_state = RaceState(self.data_dir / RACE_STATE_FILENAME)
+        self.race_recovered = False
+        self._race_lock = asyncio.Lock()
         app_cfg = config.application
         self.read_log = ReadLog(self.data_dir / 'reads', self.clock, app_cfg.read_log, app_cfg.read_log_min_free_mb)
         self.reader = ReaderManager(
@@ -77,14 +84,13 @@ class Services:
         self.database_report = await asyncio.to_thread(prepare_database, self.db_path)
         await self.repo.open()
         self.runtime = await self.repo.get_meta(RUNTIME_KEY, {}) or {}
-        race = self.runtime.get('race')
+        self.runtime.pop('race', None)  # kept here by earlier versions
+        resuming = await self._resume_or_new_race()
+        race = self.race_state.race
         self.recovery_report = await recover_state(
             self.repo, self.inventory, self.config.timing.cooldown_seconds, self.clock.now_us(),
             race['started_at_us'] if race else None,
-        )
-        if race:
-            self.engine.race_started = True
-            log.warning('Resuming a race started at %s; reset it before the next race', iso_us(race['started_at_us']))
+        ) | {'resumed_race_in_progress': resuming}
 
         url = self.runtime["callback_url"] if "callback_url" in self.runtime else self.config.callbacks.url
         await self.dispatcher.start(None)
@@ -99,16 +105,46 @@ class Services:
         self._last_snapshot_version = self.inventory.version
         self._last_snapshot_mono = self.clock.monotonic()
         self._snapshot_task = asyncio.create_task(self._snapshot_loop(), name="inventory-snapshot")
-        await self.reader.start(restored=self.runtime.get("reader"))
+        await self.reader.start(restored=self.runtime.get("reader"), resume=resuming)
         self.started_at_us = self.clock.now_us()
         self.started = True
         log.info("OTReader started (data directory %s)", self.data_dir.resolve())
+
+    async def _resume_or_new_race(self) -> bool:
+        """Decide from the race state file whether this start continues an interrupted race."""
+        state, limit = self.race_state, self.config.application.race_recovery_minutes
+        found = await asyncio.to_thread(state.load)
+        if found:
+            idle_min = (self.clock.now_us() - state.last_activity_us) / 60e6
+            if idle_min < limit:  # also when negative: the host clock is behind after a power failure
+                self.engine.race_started = self.race_recovered = state.race is not None
+                log.warning('Last activity %.1f min ago: resuming where OTReader left off (race %s)', idle_min,
+                            f"started at {iso_us(state.race['started_at_us'])}" if state.race else 'not started')
+                return True
+            log.info('Last activity %.0f min ago: assuming a new race', idle_min)
+        else:
+            log.info('No usable race state in %s: assuming a new race', state.path)
+        if state.race:
+            self.read_log.add_marker('race_reset', OperatingMode.START_LINE.value)
+            state.race = None
+            await self._save_race_state()
+        await self.repo.clear_inventory()  # tags and cooldowns of the previous race; events are kept
+        return False
+
+    async def _save_race_state(self) -> None:
+        # A storage problem must never block the race start or reading.
+        try:
+            async with self._race_lock:
+                await asyncio.to_thread(self.race_state.save)
+        except OSError as exc:
+            log.error('Cannot save %s: %s', self.race_state.path, exc)
 
     async def stop(self) -> None:
         log.info("Shutting down...")
         await self.reader.shutdown()  # stop tag ingestion first
         await self.engine.stop()  # finalise open passes, drain commits
         await asyncio.to_thread(self.read_log.stop)
+        await self._save_race_state()
         if self._snapshot_task is not None:
             self._snapshot_task.cancel()
             try:
@@ -132,7 +168,10 @@ class Services:
             self.read_log.add_reads(observations, purpose.value, mode.value if mode else None)
         except Exception:
             log.exception('Could not add reads to the raw read log')
+        if purpose == ReportPurpose.TIMING:
+            self.race_state.last_activity_us = self.clock.now_us()
         self.engine.handle(observations, purpose, mode)
+        self.live.add(observations, purpose)
 
     async def _commit(self, event: TimingEvent, observations: list[dict[str, Any]], row: dict[str, Any] | None) -> int | None:
         return await self.repo.insert_event(event, observations, row, create_callback=self.dispatcher.enabled)
@@ -164,6 +203,7 @@ class Services:
         interval = self.config.application.persistence_interval
         while True:
             await asyncio.sleep(interval)
+            await self._save_race_state()
             try:
                 await self.snapshot()
                 self.snapshot_error = None
@@ -185,12 +225,13 @@ class Services:
         await self._persist_runtime()
 
     def race_status(self) -> dict[str, Any]:
-        race = self.runtime.get('race') or {}
+        race = self.race_state.race or {}
         started = self.engine.race_started
         return {
             'started': started,
             'started_at': iso_us(race.get('started_at_us')),
             'source': race.get('source'),
+            'recovered': started and self.race_recovered,
             'start_line_timing': 'first_read' if started else 'last_read',
         }
 
@@ -205,7 +246,9 @@ class Services:
         now = self.clock.now_us()
         self.engine.start_race()
         self.read_log.add_marker('race_start', self.reader.mode.value)
-        self.runtime['race'] = {'started_at_us': now, 'source': source}
+        self.race_recovered = False
+        self.race_state.race = {'started_at_us': now, 'source': source}
+        self.race_state.last_activity_us = now
         log.info('Race started (%s) at %s', source, iso_us(now))
         await self._persist_race()
         return self.race_status() | {'changed': True}
@@ -214,7 +257,7 @@ class Services:
         """Undo the race start: back to last-read timing without cooldown."""
         changed = self.engine.race_started
         self.engine.reset_race()
-        self.runtime['race'] = None
+        self.race_state.race = None
         if changed:
             self.read_log.add_marker('race_reset', self.reader.mode.value)
             log.info('Race start reset (%s)', reason)
@@ -222,12 +265,11 @@ class Services:
         return self.race_status() | {'changed': changed}
 
     async def _persist_race(self) -> None:
-        # A storage problem must not undo or block the trigger; it is only needed after a restart.
+        await self._save_race_state()
         try:
-            await self._persist_runtime()
             await self.snapshot(force=True)  # so a crash cannot bring back cleared cooldowns
         except Exception:
-            log.exception('Failed to persist the race state')
+            log.exception('Inventory snapshot after a race state change failed')
 
     async def set_mode(self, mode: OperatingMode) -> dict[str, Any]:
         result = await self.reader.set_mode(mode)

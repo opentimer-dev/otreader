@@ -197,9 +197,17 @@ class ApplicationConfig(_Strict):
     read_log_min_free_mb: int = Field(
         default=500, ge=0, description='Pause the read log below this much free disk space, to protect the database.'
     )
-    auto_start_inventory: bool = Field(default=False, description="Start inventory on first boot once connected.")
+    auto_start_inventory: bool = Field(
+        default=True,
+        description='Start reading when the application starts a new race (see race_recovery_minutes).',
+    )
     resume_inventory_on_restart: bool = Field(
-        default=True, description="Restore the persisted 'inventory running' state after a restart/crash."
+        default=True, description="When resuming an interrupted race: start reading again if it was running."
+    )
+    race_recovery_minutes: float = Field(
+        default=10.0, ge=0,
+        description='Restarting within this time of the last activity resumes the race; later, a new race is assumed. '
+        '0 = always a new race.',
     )
 
     @field_validator("log_level", mode="before")
