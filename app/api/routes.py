@@ -511,6 +511,13 @@ async def live_status(svc: Svc) -> dict[str, Any]:
             'test_mode_active': svc.reader.status()['test_mode_active'], **svc.live.view()}
 
 
+@router.get('/live/rate', tags=['live status'], summary='Tags read per second')
+async def live_rate(svc: Svc) -> dict[str, Any]:
+    """For each of the last 120 complete seconds, oldest first: ``tags`` (different tags read in that
+    second) and ``reads`` (all reads), in every mode.  Not cleared by a live status reset."""
+    return svc.live.rate()
+
+
 @router.post('/live/reset', tags=['live status'], summary='Reset live antenna activity')
 async def live_reset(svc: Svc) -> dict[str, Any]:
     """Clears the peaks, counts and recent reads of the live view, for every viewer.  Timing, events

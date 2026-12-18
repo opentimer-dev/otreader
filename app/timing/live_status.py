@@ -13,6 +13,7 @@ from app.clock import Clock, iso_us
 from app.models import Observation, ReportPurpose
 
 RECENT_READS = 12
+RATE_SECONDS = 120
 
 
 @dataclass
@@ -27,10 +28,11 @@ class AntennaActivity:
 class LiveStatus:
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
+        self._seconds: dict[int, tuple[set[str], list[int]]] = {}  # monotonic second -> (tags, [reads])
         self.reset()
 
     def reset(self) -> None:
-        """Start again: clears peaks, counts and recent reads."""
+        """Start again: clears peaks, counts and recent reads (not the rate history)."""
         self.since_us = self._clock.now_us()
         self._antennas: dict[int | None, AntennaActivity] = {}
         self._tags: set[str] = set()
@@ -38,6 +40,14 @@ class LiveStatus:
 
     def add(self, observations: list[Observation], purpose: ReportPurpose) -> None:
         now = self._clock.monotonic()
+        second = int(now)
+        if second not in self._seconds:
+            self._seconds[second] = (set(), [0])
+            for old in [s for s in self._seconds if s < second - RATE_SECONDS]:
+                del self._seconds[old]
+        tags, reads = self._seconds[second]
+        tags.update(o.epc for o in observations)
+        reads[0] += len(observations)
         for o in observations:
             a = self._antennas.setdefault(o.antenna, AntennaActivity())
             a.reads += 1
@@ -48,6 +58,13 @@ class LiveStatus:
                 a.peak_rssi = o.rssi
             self._tags.add(o.epc)
             self._recent.append((o, purpose))
+
+    def rate(self) -> dict[str, Any]:
+        """Different tags and reads in each of the last complete seconds, oldest first."""
+        current = int(self._clock.monotonic())
+        seconds = [self._seconds.get(s, (set(), [0])) for s in range(current - RATE_SECONDS, current)]
+        return {'seconds': RATE_SECONDS, 'tags': [len(tags) for tags, _ in seconds],
+                'reads': [reads[0] for _, reads in seconds]}
 
     def view(self) -> dict[str, Any]:
         now = self._clock.monotonic()

@@ -262,17 +262,22 @@ long ago the last activity was (§10, "Restarting during a race").
 * **Reader:** manufacturer, model, serial number, firmware, Impinj extensions, reader clock offset,
   temperature and the last error, plus antennas with connection status and gain. The full
   capability details are in a collapsible section.
-* **Race:** in start line mode, **Start race** and **Reset** (§7), with the time of the start.
+* **Race:** in start line mode, **Start race** and **Reset** (§7), with the time of the start. Pressing
+  **Enter** anywhere on the page also starts the race, if it has not started yet. The browser window must
+  have the keyboard focus. Until the race starts, use Space to press a button from the keyboard.
 * **Control:** connect, reconnect and disconnect; choose the **Start line** or **Finish line**
   profile, with the settings the reader actually accepted; **Start reading** and
   **Stop reading**. Actions that interrupt timing ask for confirmation.
-* **Antenna test:** **Start antenna test** and **Stop antenna test** in the Control section run the
+* **Antenna test:** **Start test** and **Stop test** under Antenna test in the Control section run the
   same test as the console client (§14). Timing controls are locked while it runs.
 * **Live status:** always active, whether timing or testing. It shows a peak meter for each antenna
   (dark green track = connected, bright green bar = current read held for 1 s, bright green mark
   = peak since reset), whether each antenna has seen a tag, read and tag counts, and recent reads.
   **Reset** clears the peaks and counts for everyone viewing; starting an antenna test does too.
   Click the chevron next to the panel title to collapse it; the choice is remembered.
+* **Tags read per second:** a histogram of the last 120 complete seconds. Each bar is the number of
+  different tags read in that second, in any mode; the scale adjusts to the tallest bar. Point at a
+  bar for its tags and reads, or open **Show as table**.
 * **Recent timing events.** **Clear** empties this list in your browser only. The event log on the
   server is never deleted from the page, so export, rewind/replay and callbacks are unaffected.
   New events appear as they arrive, and **Show all** brings the earlier ones back.
@@ -698,6 +703,7 @@ per-client: they never change history or other clients' positions, and they expi
 | Method | Path | Description |
 |---|---|---|
 | GET | `/live` | Per antenna, in every mode: last RSSI and its age, peak RSSI, reads, unique tags; plus the 12 newest reads |
+| GET | `/live/rate` | Different tags and reads in each of the last 120 complete seconds, oldest first |
 | POST | `/live/reset` | Clear the live view. Timing, events and logs are unaffected |
 
 ### Test mode
@@ -853,7 +859,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 
 ```bash
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest            # 265 tests, ~65 s, no hardware needed
+.venv/bin/python -m pytest            # 267 tests, ~65 s, no hardware needed
 ```
 
 | Test file | Coverage |
@@ -866,6 +872,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_cooldown_inventory.py`, `test_processor.py` | Cooldown, removal, recovery, pass finalisation, test isolation, commit retry |
 | `test_repository.py` | Ordering, filters, rewind semantics, export, snapshots, callback queue, corruption salvage, recovery |
 | `test_read_log.py` | Raw read log: content, day files, torn lines, disk failure and low space, full stack |
+| `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
 | `test_integration.py` | Full stack + REST API against the LLRP simulator over TCP: connection, discovery, configuration, start/stop, mode change and its failure, Impinj negotiation, generic reader, reconnection after a network drop, keepalive watchdog, reader unavailable at startup, report processing, callbacks, test-mode isolation, restart recovery, concurrent API requests, rewind/replay/export, uptime and offset clocks, auth and limits |

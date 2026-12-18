@@ -142,8 +142,12 @@ async def test_finish_line_end_to_end_with_callback_cooldown_and_removal(tmp_pat
         await inject_pass(sim)
         await wait_for(lambda: len(hook.bodies) == 2, timeout=5)
         assert len(await events(client)) == 2
-        q = (await client.get("/api/v1/callback/queue", params={"status": "delivered"})).json()
-        assert q["total"] == 2
+
+        async def both_delivered():  # recorded just after the receiver has answered
+            q = (await client.get("/api/v1/callback/queue", params={"status": "delivered"})).json()
+            return q["total"] == 2
+
+        await wait_for(both_delivered)
 
 
 async def test_start_line_mode_via_api(tmp_path, sim):
@@ -594,3 +598,5 @@ async def test_live_status_covers_timing_and_antenna_test(tmp_path, sim):
         await wait_for(lambda: svc.live.view()['total_reads'] == 51)
         assert len(svc.live.view()['recent_reads']) == 12
         assert (await client.post('/api/v1/live/reset')).json()['total_reads'] == 0
+        rate = (await client.get('/api/v1/live/rate')).json()
+        assert len(rate['tags']) == len(rate['reads']) == rate['seconds'] == 120

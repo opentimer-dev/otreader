@@ -10,6 +10,7 @@
     --text: #e6edf3; --muted: #8b98a5; --good: #3fb950; --bad: #f85149; --warn: #d29922; --accent: #58a6ff;
     --track-on: #0b4a1d;      /* dark green: antenna connected */
     --track-off: #2a3139;     /* grey: disconnected / unknown */
+    --bar: #3987e5;           /* histogram bars */
     --meter: #2bff5c;         /* bright green: current read + peak mark */
   }
   * { box-sizing: border-box; }
@@ -68,6 +69,19 @@
   .collapsed .chev { transform: rotate(-90deg); }
   .collapsed #live-body { display: none; }
   .card.collapsed h2 { margin-bottom: 0; }
+  /* Tags per second histogram */
+  .rate { position: relative; height: 190px; margin: 6px 0 0 44px; }
+  .rate .grid { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+  .rate .grid span { position: absolute; right: calc(100% + 8px); top: -8px; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+  .rate .bars { position: absolute; inset: 0; display: flex; align-items: flex-end; }
+  .rate .bar { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; padding: 0 1px; }
+  .rate .bar i { display: block; width: 100%; background: var(--bar); border-radius: 3px 3px 0 0; }
+  .rate .bar.hover { background: #ffffff14; }
+  .rate-x { position: relative; height: 18px; margin: 4px 0 0 44px; color: var(--muted); font-size: 11px; }
+  .rate-x span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .rate-x span:first-child { transform: none; } .rate-x span:last-child { transform: translateX(-100%); }
+  .rate-tip { position: absolute; top: 4px; display: none; pointer-events: none; z-index: 2; background: var(--card2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font-size: 12px; white-space: nowrap; box-shadow: 0 4px 14px #0008; }
+  @media (max-width: 700px) { .rate .bar { padding: 0 .4px; } .rate .bar i { border-radius: 1px 1px 0 0; } }
   .h2-actions { margin-left: auto; display: flex; gap: 6px; text-transform: none; letter-spacing: normal; }
   .h2-note { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; }
   button.small { padding: 3px 10px; font-size: 12px; }
@@ -113,8 +127,8 @@
       <span id="race-note" class="muted"></span>
     </div>
     <div class="row"><span class="label">Antenna test</span>
-      <button id="btn-test-start" class="primary">Start antenna test</button>
-      <button id="btn-test-stop" class="danger">Stop antenna test</button>
+      <button id="btn-test-start" class="primary">Start test</button>
+      <button id="btn-test-stop" class="danger">Stop test</button>
       <span class="muted">Pauses timing; test reads never create events</span>
     </div>
     <div class="row"><span class="label">Reader clock</span>
@@ -160,6 +174,22 @@
       </table></div>
     </details>
     </div>
+  </section>
+
+  <section class="card wide" id="rate-card">
+    <h2>Tags read per second <span id="rate-note" class="h2-note"></span></h2>
+    <div id="rate" class="rate" role="img" aria-label="Tags read per second, last 120 seconds">
+      <div id="rate-grid"></div>
+      <div id="rate-bars" class="bars"></div>
+      <div id="rate-tip" class="rate-tip"></div>
+    </div>
+    <div id="rate-x" class="rate-x"></div>
+    <details id="rate-details"><summary>Show as table</summary>
+      <div class="scroll" style="max-height:260px;overflow-y:auto"><table>
+        <thead><tr><th class="num">Seconds ago</th><th class="num">Tags</th><th class="num">Reads</th></tr></thead>
+        <tbody id="rate-rows"></tbody>
+      </table></div>
+    </details>
   </section>
 
   <section class="card wide">
@@ -379,7 +409,7 @@ function renderControls() {
   $("btn-race-reset").disabled = !race.started || !!S.raceBusy;
   $("race-note").textContent = race.started
     ? `Started ${race.started_at.slice(0, 10)} ${fmtTime(race.started_at)} UTC${race.recovered ? " (recovered after a restart)" : ""} · timing each tag's first read`
-    : "Not started · timing each tag's last read, no cooldown";
+    : "Not started · press Enter to start · timing each tag's last read, no cooldown";
   $("btn-sync-time").disabled = busy || reading || testing;
   $("sync-note").textContent = reading || testing ? "stop reading to set the clock" : "";
   $("btn-test-start").disabled = busy || !connected || testing;
@@ -420,6 +450,16 @@ async function raceAction(label, path) {
 }
 // No confirmation: the moment matters, and Reset undoes an accidental press.
 $("btn-race-start").onclick = () => raceAction("Race started", "/race/start");
+// Enter starts the race from anywhere on the page.  It must not also press whichever button was
+// clicked last (it keeps the focus), now or on a second press, so the focus is dropped.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const st = S.status;
+  if (!st || st.mode !== "start_line" || !st.race || st.race.started || S.raceBusy) return;
+  e.preventDefault();
+  if (document.activeElement) document.activeElement.blur();
+  raceAction("Race started", "/race/start");
+});
 $("btn-race-reset").onclick = () => {
   if (confirm("Reset the race start? Tags will again be timed by their last read, without cooldown, until the race is started."))
     raceAction("Race reset", "/race/reset");
@@ -532,6 +572,70 @@ function renderLiveReads() {
   $("live-reads").replaceChildren(...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 7, class: "muted" }, "No reads yet."))]));
 }
 
+// ------------------------------------------------------------------ tags per second histogram
+S.rate = null; S.rateHover = null;
+
+// Whole-number axis: the smallest 1/2/5 step that covers the tallest bar in at most 5 steps.
+function rateAxis(max) {
+  let step = 1;
+  for (let p = 1; step * 5 < max; p *= 10) step = [p, 2 * p, 5 * p].find((s) => s * 5 >= max) || 10 * p;
+  return { step, top: Math.max(step * Math.ceil(max / step), 5 * (step === 1)) };
+}
+
+async function rateLoop() {
+  if (!document.hidden) {
+    try { S.rate = await api("GET", "/live/rate"); } catch { S.rate = null; }
+    renderRate();
+  }
+  setTimeout(rateLoop, 1000);
+}
+
+function renderRate() {
+  const d = S.rate, box = $("rate-bars");
+  $("rate").style.opacity = d ? 1 : 0.4;  // keep the last picture while the middleware is unreachable
+  if (!d) { $("rate-note").textContent = "not available"; return; }
+  const n = d.tags.length, max = Math.max(...d.tags), { step, top } = rateAxis(max);
+  if (box.children.length !== n) {
+    box.replaceChildren(...d.tags.map(() => el("div", { class: "bar" }, el("i"))));
+    $("rate-x").replaceChildren(...[120, 90, 60, 30, 0].map((s) =>
+      el("span", { style: `left:${100 - (s / n) * 100}%` }, s === 0 ? "now" : s === 120 ? "120 s ago" : s)));
+  }
+  const lines = [];
+  for (let v = 0; v <= top; v += step) lines.push(el("div", { class: "grid", style: `bottom:${(v / top) * 100}%` }, el("span", {}, v)));
+  $("rate-grid").replaceChildren(...lines);
+  d.tags.forEach((v, i) => { box.children[i].firstChild.style.height = (v / top) * 100 + "%"; });
+  $("rate-note").textContent = `different tags in each second · now ${d.tags[n - 1]} · highest ${max}`;
+  $("rate").setAttribute("aria-label", `Tags read per second, last ${n} seconds: now ${d.tags[n - 1]}, highest ${max}`);
+  if ($("rate-details").open) renderRateTable();
+  renderRateTip();
+}
+
+function renderRateTable() {
+  const d = S.rate; if (!d) return;
+  const n = d.tags.length;
+  $("rate-rows").replaceChildren(...d.tags.map((v, i) => el("tr", {},
+    el("td", { class: "num" }, n - i), el("td", { class: "num" }, v), el("td", { class: "num" }, d.reads[i]))).reverse());
+}
+$("rate-details").ontoggle = renderRateTable;
+
+function renderRateTip() {
+  const d = S.rate, i = S.rateHover, tip = $("rate-tip"), bars = $("rate-bars").children;
+  for (const b of $("rate-bars").querySelectorAll(".hover")) b.classList.remove("hover");
+  if (!d || i === null || !bars[i]) { tip.style.display = "none"; return; }
+  bars[i].classList.add("hover");
+  tip.textContent = `${d.tags[i]} tags · ${d.reads[i]} reads · ${d.tags.length - i} s ago`;
+  tip.style.display = "block";
+  const left = i > d.tags.length / 2, at = ((i + (left ? 0 : 1)) / d.tags.length) * 100;
+  tip.style.left = left ? "" : `calc(${at}% + 6px)`;
+  tip.style.right = left ? `calc(${100 - at}% + 6px)` : "";
+}
+$("rate").onpointermove = (e) => {
+  const r = $("rate-bars").getBoundingClientRect(), n = $("rate-bars").children.length;
+  S.rateHover = n && e.clientX >= r.left && e.clientX < r.right ? Math.floor(((e.clientX - r.left) / r.width) * n) : null;
+  renderRateTip();
+};
+$("rate").onpointerleave = () => { S.rateHover = null; renderRateTip(); };
+
 // ------------------------------------------------------------------ events
 // "Clear" only hides events from this list (per browser): the event log is append-only
 // race data and is never deleted from here.  S.eventsClearedAfter is the highest sequence
@@ -580,6 +684,7 @@ $("btn-events-showall").onclick = async () => { S.eventsCleared = null; saveClea
 async function refreshAll() { await refreshStatus(); await refreshCaps(true); await refreshEvents(); }
 refreshAll();
 liveLoop();
+rateLoop();
 setInterval(refreshStatus, 1000);
 setInterval(refreshEvents, 3000);
 setInterval(() => refreshCaps(true), 5000);   // antenna connect/disconnect events
