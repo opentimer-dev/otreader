@@ -55,6 +55,10 @@ class MiddlewareClient:
             raise ClientError(msg)
         return r.json()
 
+    def get(self, path: str, **params: Any) -> Any:
+        """GET an API path (relative to /api/v1) with query parameters."""
+        return self._request("GET", f"{API}{path}", params=params)
+
     def reader_status(self) -> dict[str, Any]:
         return self._request("GET", f"{API}/reader/status")
 

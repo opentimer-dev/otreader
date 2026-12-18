@@ -743,7 +743,7 @@ Everything is stored in SQLite (`data/otreader.db`), in WAL mode with `synchrono
 
 ```bash
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest            # 181 tests, ~35 s, no hardware needed
+.venv/bin/python -m pytest            # 214 tests, ~45 s, no hardware needed
 ```
 
 | Test file | Coverage |
@@ -943,6 +943,33 @@ Recommended race-day sequence:
 
 ---
 
+### Polling script
+
+`clients/poll_events.py` polls OTReader once per second and prints new timing events. It's an
+alternative to callbacks, or a starting point for your own integration:
+
+```bash
+python -m clients.poll_events --url http://192.168.8.10:2000                 # new events from now on
+python -m clients.poll_events --from-start --json > events.jsonl            # whole history, JSON lines
+python -m clients.poll_events --state-file /var/lib/mytiming/last_seq.txt   # resume after restarts
+python -m clients.poll_events --test                                        # raw antenna-test reads
+```
+
+* **Cursor.** It follows the event log with the `sequence` cursor
+  (`GET /events?order_by=sequence&after_sequence=N`) and fetches page after page until caught
+  up. A burst of events between polls is never cut off, and no event is printed twice.
+* **Order.** Events print in creation order. A finish-line event is created about 2 s after its
+  tag leaves the field, so `timestamp` order can differ slightly; sort by `timestamp` for results.
+* **Resuming.** `--state-file` saves the last sequence after every poll (atomically) and resumes
+  from it, so a restarted poller neither misses nor repeats events.
+* **Outages.** If the middleware is down, at start-up or later, the poller keeps trying once per
+  second. It reports each outage once and says when it has reconnected. A bad API key fails
+  immediately.
+* **Log reset.** If the middleware's event log restarts (for example, a new data directory), the
+  poller notices and follows the new log from the beginning.
+* **Options:** `--interval` (default 1 s, fixed-rate), `--after N`, `--api-key` (or
+  `OTREADER_API_KEY`), `OTREADER_URL`. Also installed as the `otreader-poll` command.
+
 ## 16. Timekeeping
 
 * Internally, timestamps are integer microseconds since the epoch, UTC. Externally they are ISO
@@ -1006,6 +1033,10 @@ milliseconds a minute. So when OTReader starts, it sets the reader's clock from 
   `timedatectl` shows). A **Raspberry Pi has no battery-backed clock**; cabled only to the reader,
   it boots with a stale time. Give it a time source (NTP over Wi-Fi or cellular, a GPS receiver,
   or an RTC board), or the sync is skipped and reported.
+* **Reader NTP and manual time are exclusive.** While NTP is enabled on the reader, RShell
+  rejects `config system time` with `8,Permission-Denied`. Either use reader NTP and set
+  `time_sync.enabled: false`, or disable reader NTP (`config network ntp disable`) and let
+  OTReader set the clock.
 * **Failure handling.** A failed sync never blocks timing. If SSH is not reachable yet, the sync
   is retried before each LLRP connection attempt until LLRP connects. Other failures (wrong
   password, rejected command, host key mismatch) are reported in `/reader/status` → `time_sync`

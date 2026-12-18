@@ -284,7 +284,11 @@ async def set_time_on_session(
         m = _STATUS_RE.search(out)
         if not m or m.group(1) != "0":
             status = f"{m.group(1)},{m.group(2)}" if m else out.strip()[-120:]
-            raise RShellError("command", f"reader rejected {cmd!r}: {status}")
+            hint = ""
+            if m and m.group(1) == "8":  # Permission-Denied: the reader refuses manual time while NTP is on
+                hint = ("; the reader refuses manual time while its NTP is enabled. Either disable reader NTP "
+                        "('config network ntp disable') or keep NTP and set reader.time_sync.enabled: false")
+            raise RShellError("command", f"reader rejected {cmd!r}: {status}{hint}")
         observed_processing = max(0.0, (replied - sent) - rtt)
         estimated = (target - (replied - rtt / 2)) * 1000.0  # reader - host, ms
         attempts.append({

@@ -27,6 +27,7 @@ otreader = "app.main:main"
 otreader-simulator = "app.llrp.simulator:main"
 otreader-calibrate = "app.timing.calibration:main"
 otreader-antenna-test = "clients.antenna_test:main"
+otreader-poll = "clients.poll_events:main"
 
 [tool.setuptools.packages.find]
 include = ["app*", "clients*"]
