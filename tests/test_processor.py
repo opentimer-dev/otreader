@@ -53,6 +53,7 @@ async def drain(h: Harness):
 async def test_start_line_emits_immediately_with_reader_timestamp_and_cooldown():
     h = Harness()
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle([obs("A", T0), obs("A", T0 + 1000), obs("B", T0 + 5)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     await drain(h)
     events = [e for e, _, _ in h.committed]
@@ -91,6 +92,7 @@ async def test_finish_line_pass_finalised_after_quiet_window():
 async def test_cooldown_expiry_allows_new_event():
     h = Harness(cooldown=10, window=0.5)
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle([obs("A", T0)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     h.clock.advance(11)
     h.engine.handle([obs("A", T0 + 11_000_000)], ReportPurpose.TIMING, OperatingMode.START_LINE)
@@ -102,6 +104,7 @@ async def test_cooldown_expiry_allows_new_event():
 async def test_remove_tag_makes_it_eligible_again():
     h = Harness()
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle([obs("A", T0)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     assert h.engine.remove_tag("A")
     h.engine.handle([obs("A", T0 + 1_000_000)], ReportPurpose.TIMING, OperatingMode.START_LINE)
@@ -135,6 +138,7 @@ async def test_test_observations_never_touch_timing():
 async def test_pass_open_during_mode_switch_cannot_duplicate():
     h = Harness()
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle(pass_obs("A", T0), ReportPurpose.TIMING, OperatingMode.FINISH_LINE)
     h.engine.handle([obs("A", T0 + 2_000_000)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     h.clock.advance(5)
@@ -162,6 +166,7 @@ async def test_max_pass_duration_forces_finalisation():
 async def test_commit_failures_are_retried_not_lost():
     h = Harness(fail_commits=3)
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle([obs("A", T0), obs("B", T0 + 1)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     await asyncio.wait_for(h.engine._wait_drained(), 10)
     assert [e.epc for e, _, _ in h.committed] == ["A", "B"]  # order preserved
@@ -180,6 +185,7 @@ async def test_stop_flushes_open_passes():
 async def test_host_timestamp_events_are_labelled():
     h = Harness()
     await h.engine.start()
+    h.engine.start_race()
     h.engine.handle([obs("A", T0, source=TimestampSource.HOST_RECEIVE)], ReportPurpose.TIMING, OperatingMode.START_LINE)
     await drain(h)
     ev = h.committed[0][0]
@@ -200,3 +206,76 @@ async def test_sparse_finish_passes(n):
     assert ev.estimation_method == (EstimationMethod.SINGLE_OBSERVATION if n == 1 else EstimationMethod.STRONGEST_OF_TWO)
     assert ev.estimated is (n > 1)
     await h.engine.stop()
+
+
+# ------------------------------------------------- start line and the race start trigger
+
+
+def start(h, epc, t, **kw):
+    h.engine.handle([obs(epc, t, **kw)], ReportPurpose.TIMING, OperatingMode.START_LINE)
+
+
+async def test_before_the_race_the_last_read_is_reported_without_cooldown():
+    h = Harness()
+    await h.engine.start()
+    for i in range(20):  # standing at the line for 10 s, then crossing
+        start(h, 'A', T0 + i * 500_000, antenna=1 + i % 2)
+        h.clock.advance(0.5)
+        assert h.engine.finalize_due() == 0
+    h.clock.advance(3)
+    assert h.engine.finalize_due() == 1
+    start(h, 'A', T0 + 60_000_000)  # comes back: reported again
+    h.clock.advance(3)
+    h.engine.finalize_due()
+    await drain(h)
+    events = [e for e, _, _ in h.committed]
+    assert [e.timestamp_us for e in events] == [T0 + 19 * 500_000, T0 + 60_000_000]
+    assert {e.estimation_method for e in events} == {EstimationMethod.LAST_OBSERVATION}
+    assert events[0].observation_count == 20 and events[0].first_seen_us == T0 and events[0].antennas == [1, 2]
+    assert h.committed[0][2]['cooldown_until_us'] is None and not h.inventory.in_cooldown('A')
+    await h.engine.stop()
+
+
+async def test_race_start_switches_waiting_tags_to_their_next_read():
+    h = Harness()
+    await h.engine.start()
+    start(h, 'WAITING', T0)
+    start(h, 'GONE', T0 + 1)  # crosses just before the trigger and is never read again
+    h.engine.start_race()
+    start(h, 'WAITING', T0 + 1_000_000)
+    start(h, 'WAITING', T0 + 2_000_000)
+    h.clock.advance(3)
+    h.engine.finalize_due()
+    await drain(h)
+    got = [(e.epc, e.timestamp_us, e.estimation_method.value) for e, _, _ in h.committed]
+    assert got == [('WAITING', T0 + 1_000_000, 'first_observation'), ('GONE', T0 + 1, 'last_observation')]
+    assert h.inventory.in_cooldown('WAITING') and not h.inventory.in_cooldown('GONE')
+    await h.engine.stop()
+
+
+async def test_race_start_ignores_cooldowns_from_before_and_reset_restores_last_read():
+    h = Harness()
+    await h.engine.start()
+    h.engine.start_race()
+    start(h, 'A', T0)
+    h.engine.reset_race()  # false start
+    start(h, 'A', T0 + 1_000_000)
+    h.clock.advance(3)
+    h.engine.finalize_due()
+    h.engine.start_race()
+    start(h, 'A', T0 + 5_000_000)
+    await drain(h)
+    assert [e.estimation_method.value for e, _, _ in h.committed] == [
+        'first_observation', 'last_observation', 'first_observation']
+    await h.engine.stop()
+
+
+async def test_stop_and_remove_handle_tags_at_the_start():
+    h = Harness()
+    await h.engine.start()
+    start(h, 'A', T0)
+    start(h, 'B', T0)
+    assert h.engine.stats()['tags_at_start'] == 2
+    h.engine.remove_tag('B')
+    await h.engine.stop()
+    assert [e.epc for e, _, _ in h.committed] == ['A']

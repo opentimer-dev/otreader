@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -75,6 +75,19 @@ class PassTrack:
     observations: list[Observation] = field(default_factory=list)
 
 
+@dataclass
+class StartTrack:
+    """A tag in the start line field before the race start trigger."""
+
+    first_seen_us: int
+    last: Observation
+    last_mono: float
+    count: int = 0
+    peak_rssi: float | None = None
+    antennas: set[int] = field(default_factory=set)
+    recent: deque[Observation] = field(default_factory=lambda: deque(maxlen=50))
+
+
 class TimingEngine:
     def __init__(
         self,
@@ -95,6 +108,8 @@ class TimingEngine:
         self._id_factory = id_factory
         self.settings = settings_from_config(config)
         self._passes: dict[str, PassTrack] = {}
+        self._start_tracks: dict[str, StartTrack] = {}
+        self.race_started = False
         self._queue: asyncio.Queue[tuple[TimingEvent, list[dict[str, Any]], dict[str, Any] | None]] = asyncio.Queue()
         self._tasks: list[asyncio.Task[None]] = []
         self.counters: Counter[str] = Counter()
@@ -139,6 +154,10 @@ class TimingEngine:
         assert mode is not None
         for obs in observations:
             self.counters["observations"] += 1
+            if mode == OperatingMode.START_LINE and not self.race_started:
+                self.inventory.record_observation(obs, mode, False)
+                self._track_start(obs)
+                continue
             suppressed = self.inventory.in_cooldown(obs.epc)
             self.inventory.record_observation(obs, mode, suppressed)
             if suppressed:
@@ -149,7 +168,63 @@ class TimingEngine:
             else:
                 self._track_finish(obs, mode)
 
+    def start_race(self) -> None:
+        """Switch start line timing from last reads to first reads with cooldown.
+
+        Cooldowns left from earlier would hide this race's starts, so they are cleared.  Tags in
+        the field stay tracked: the next read becomes the tag's start, or, if there is none
+        (it crossed just before the trigger), its last read is still reported."""
+        self.race_started = True
+        self.inventory.clear_cooldowns()
+
+    def reset_race(self) -> None:
+        """Back to last-read timing without cooldown."""
+        self.race_started = False
+
+    def _track_start(self, obs: Observation) -> None:
+        tr = self._start_tracks.get(obs.epc)
+        if tr is None:
+            tr = StartTrack(first_seen_us=obs.timestamp_us, last=obs, last_mono=0.0)
+            self._start_tracks[obs.epc] = tr
+            self.inventory.set_tracking(obs.epc, True)
+        tr.last_mono = self._clock.monotonic()
+        tr.count += 1
+        tr.recent.append(obs)
+        tr.first_seen_us = min(tr.first_seen_us, obs.timestamp_us)
+        if obs.timestamp_us >= tr.last.timestamp_us:
+            tr.last = obs
+        if obs.antenna is not None:
+            tr.antennas.add(obs.antenna)
+        if obs.rssi is not None and (tr.peak_rssi is None or obs.rssi > tr.peak_rssi):
+            tr.peak_rssi = obs.rssi
+
+    def _finalize_start(self, epc: str) -> None:
+        tr = self._start_tracks.pop(epc)
+        last = tr.last
+        host = last.timestamp_source == TimestampSource.HOST_RECEIVE
+        event = TimingEvent(
+            event_id=self._id_factory(),
+            epc=epc,
+            mode=OperatingMode.START_LINE,
+            timestamp_us=last.timestamp_us,
+            antenna=last.antenna,
+            antennas=sorted(tr.antennas),
+            first_seen_us=tr.first_seen_us,
+            last_seen_us=last.timestamp_us,
+            peak_rssi=tr.peak_rssi,
+            observation_count=tr.count,
+            estimation_method=EstimationMethod.LAST_OBSERVATION,
+            confidence=Confidence.LOW if host else Confidence.MEDIUM,
+            estimated=False,
+            timestamp_source=last.timestamp_source,
+            uncertainty_ms=last.timestamp_uncertainty_ms,
+            created_at_us=self._clock.now_us(),
+            details={'rssi_source': last.rssi_source},
+        )
+        self._accept(event, list(tr.recent), cooldown=False)
+
     def _accept_start(self, obs: Observation) -> None:
+        self._start_tracks.pop(obs.epc, None)  # superseded by this read
         source = obs.timestamp_source
         conf = Confidence.LOW if source == TimestampSource.HOST_RECEIVE else Confidence.HIGH
         event = TimingEvent(
@@ -207,13 +282,20 @@ class TimingEngine:
         ]
         for tr, reason in due:
             self._finalize(tr, reason)
-        return len(due)
+        quiet = self.config.start_last_read_window_seconds
+        left = [epc for epc, st in self._start_tracks.items() if now - st.last_mono >= quiet]
+        for epc in left:
+            self._finalize_start(epc)
+        return len(due) + len(left)
 
     def flush_all(self) -> int:
         trs = list(self._passes.values())
         for tr in trs:
             self._finalize(tr, reason="flush")
-        return len(trs)
+        waiting = list(self._start_tracks)
+        for epc in waiting:
+            self._finalize_start(epc)
+        return len(trs) + len(waiting)
 
     def _finalize(self, tr: PassTrack, reason: str) -> None:
         self._passes.pop(tr.epc, None)
@@ -266,10 +348,10 @@ class TimingEngine:
             )
         self._accept(event, obs)
 
-    def _accept(self, event: TimingEvent, observations: list[Observation]) -> None:
+    def _accept(self, event: TimingEvent, observations: list[Observation], cooldown: bool = True) -> None:
         # Cooldown starts at acceptance, before the asynchronous commit, so no
         # duplicate can be created while the commit is in flight.
-        self.inventory.accept_event(event)
+        self.inventory.accept_event(event, cooldown)
         row = self.inventory.row(event.epc)
         compact = [o.compact() for o in observations[:MAX_STORED_OBSERVATIONS]]
         self._uncommitted += 1
@@ -318,10 +400,12 @@ class TimingEngine:
 
     def remove_tag(self, epc: str) -> bool:
         had_pass = self._passes.pop(epc, None) is not None
+        had_pass = self._start_tracks.pop(epc, None) is not None or had_pass
         return self.inventory.remove(epc) or had_pass
 
     def clear(self) -> int:
         self._passes.clear()
+        self._start_tracks.clear()
         return self.inventory.clear()
 
     def open_passes(self) -> list[dict[str, Any]]:
@@ -338,6 +422,7 @@ class TimingEngine:
     def stats(self) -> dict[str, Any]:
         return {
             "open_passes": len(self._passes),
+            'tags_at_start': len(self._start_tracks),
             "uncommitted_events": self._uncommitted,
             "last_commit_error": self.last_commit_error,
             "counters": dict(self.counters),

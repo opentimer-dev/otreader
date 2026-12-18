@@ -38,7 +38,7 @@ reader:
   start_line:
     session: 2
     tag_population: 256
-    impinj_search_mode: Single_Target   # Reader_Selected | Single_Target | Dual_Target | Single_Target_With_Suppression
+    impinj_search_mode: Dual_Target     # keep re-reading tags that stay in range (needed for last-read timing); Reader_Selected | Single_Target | Dual_Target | Single_Target_With_Suppression
     rf_mode: auto                       # auto | reader_default | <ModeIdentifier from /reader/capabilities>
     rf_mode_strategy: robust            # robust | throughput (used when rf_mode = auto)
     transmit_power_dbm: null            # null = reader default
@@ -73,11 +73,14 @@ application:
   log_backup_count: 10
   data_directory: ./data
   persistence_interval: 5         # inventory snapshot interval (s)
+  read_log: true                  # log every tag read to data_directory/reads, one CSV per UTC day (never deleted)
+  read_log_min_free_mb: 500       # pause the read log below this much free disk, to protect the database
   auto_start_inventory: false     # start inventory on first boot
   resume_inventory_on_restart: true
 
 timing:
   cooldown_seconds: 300
+  start_last_read_window_seconds: 3.0     # before the race start trigger: silence before a tag's last read is reported
   finish_estimation_window_seconds: 2.0   # silence before a finish pass is finalised
   finish_max_pass_seconds: 30
   finish_max_observations_per_pass: 5000

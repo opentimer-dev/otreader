@@ -211,10 +211,13 @@ ERROR: Invalid configuration in config.yaml:
 | `application.mode` | finish_line | Initial mode. A mode changed through the API is persisted and wins after a restart |
 | `application.data_directory` | ./data | SQLite database and logs |
 | `application.persistence_interval` | 5 s | Inventory snapshot interval |
+| `application.read_log` | true | Log every tag read to `data/reads` (§10) |
+| `application.read_log_min_free_mb` | 500 | Pause the read log below this much free disk space |
 | `application.log_level`, `log_file`, `log_rotation` | INFO, otreader.log, internal | `internal` rotates by size; `external` is logrotate-friendly |
 | `application.auto_start_inventory` | false | Start inventory on first boot |
 | `application.resume_inventory_on_restart` | true | Restore the "inventory running" state after a restart or crash |
 | `timing.cooldown_seconds` | 300 | Per-tag cooldown after an accepted event |
+| `timing.start_last_read_window_seconds` | 3.0 | Start line, before the race start: how long a tag must be silent before its last read is reported |
 | `timing.finish_estimation_window_seconds` | 2.0 | How long a tag must be silent before its finish pass is finalised |
 | `timing.finish_max_pass_seconds` | 30 | A pass longer than this is finalised anyway |
 | `timing.finish_top_window_db` / `finish_min_fit_points` / `finish_cluster_gap_seconds` / `finish_peak_tie_db` | 10 / 5 / 1.0 / 3.0 | Estimator parameters (§8) |
@@ -258,6 +261,7 @@ running before the restart.
 * **Reader:** manufacturer, model, serial number, firmware, Impinj extensions, reader clock offset,
   temperature and the last error, plus antennas with connection status and gain. The full
   capability details are in a collapsible section.
+* **Race:** in start line mode, **Start race** and **Reset** (§7), with the time of the start.
 * **Control:** connect, reconnect and disconnect; choose the **Start line** or **Finish line**
   profile, with the settings the reader actually accepted; **Start reading** and
   **Stop reading**. Actions that interrupt timing ask for confirmation.
@@ -341,6 +345,8 @@ sudo systemctl restart otreader       # e.g. after editing config.yaml
 # config: reader.host: 127.0.0.1
 ```
 
+To play a realistic start or finish line from a YAML file, use the mock reader (§12).
+
 ---
 
 ## 6. Connecting to an LLRP reader
@@ -393,18 +399,39 @@ report high-resolution RSSI (0.01 dB). Finish-line and test modes add RF phase a
 
 This mode is for dense populations: hundreds of tags in the field at the gun.
 
-* **Session 2 + Impinj `Single_Target`** (the defaults). Each tag is inventoried once, then
-  stays silent: session-2 flags persist while the tag is energised. The reader's time goes to
-  tags it hasn't read yet. This is the standard strategy for dense-population inventory.
+* **Session 2 + Impinj `Dual_Target`** (the defaults). The reader works through every tag in the
+  field, then starts over, so people waiting at the line keep being read. `Single_Target` reads
+  each tag once and then leaves it silent while it stays in the field. **Do not use it here:** a
+  waiting person's last read would be when they arrived. In a dense crowd each tag is read less
+  often than with `Single_Target`; check the rate at your own start. Not yet tested on hardware.
   `Single_Target_With_Suppression` (TagFocus) can be configured, but it only helps with tags
   that support it.
 * **RF mode `robust`**. From the reader's *advertised* mode table, OTReader picks a
   Dense-Interrogator spectral-mask mode with Miller-4 encoding. That trades raw speed for noise
   tolerance and sensitivity among bodies and other readers. It never chooses by mode name.
 * `tag_population: 256` gives the reader's Q algorithm a starting hint.
-* **Event:** emitted on the first read of a tag not in cooldown. The timestamp is the reader's
-  `FirstSeenTimestamp` for that read, with `estimation_method: first_observation`. Later reads
-  are counted but suppressed until the cooldown expires.
+* **Event:** depends on the **race start trigger**, which is the **Start race** button on the web
+  page or `POST /api/v1/race/start`:
+
+  | | Before the trigger | After the trigger |
+  |---|---|---|
+  | Reported time | The tag's **last** read | The tag's **first** read after the trigger |
+  | When | Once the tag has been silent for `start_last_read_window_seconds` (3 s) | Immediately |
+  | Cooldown | None: a tag that comes back is reported again | Starts with the event |
+  | `estimation_method` | `last_observation` | `first_observation` |
+
+* **If the button is never pressed,** nothing is lost. Each tag's **latest** `last_observation` is
+  the last time it was at the line, which is its start. Software that receives events should
+  therefore let a later start event for a tag replace an earlier one.
+* **People at the line when the race starts** are timed at their first read after the trigger, so
+  effectively at the gun, not when they step over the line.
+* **A late press** leaves earlier crossings correct (last reads); people still at the line are
+  timed at the press. **An early press** times waiting people too early and starts their cooldown:
+  press **Reset** at once, and last-read timing resumes.
+* **Reset before each race.** The start survives a restart of OTReader. It is cleared by **Reset**
+  (`POST /api/v1/race/reset`) or by changing mode.
+* **Every read is logged** (§10), including reads ignored during cooldown, so a start can be worked
+  out again even after a wrong press (§10, "Rebuilding a start").
 
 ### Finish line (`finish_line`, ROSpecID 1102)
 
@@ -573,6 +600,14 @@ curl -X PUT localhost:8000/api/v1/reader/mode -H 'content-type: application/json
 # {"mode":"start_line","changed":true,"applied_to_reader":true,"inventorying":true}
 ```
 
+### Race start
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/race` | `started`, `started_at`, `source` and `start_line_timing` (`last_read` or `first_read`). Also under `race` in `/reader/status` |
+| POST | `/race/start` | The race start trigger (§7). Repeating it changes nothing (`changed: false`). 409 in finish line mode |
+| POST | `/race/reset` | Back to last-read timing without cooldown |
+
 ### Tags (active inventory)
 
 | Method | Path | Description |
@@ -666,7 +701,7 @@ per-client: they never change history or other clients' positions, and they expi
 
 ## 10. Persistence and disaster recovery
 
-Everything is stored in SQLite (`data/otreader.db`), in WAL mode with `synchronous=FULL`:
+Everything except the raw read log (below) is stored in SQLite (`data/otreader.db`), in WAL mode with `synchronous=FULL`:
 
 | Table | Contents |
 |---|---|
@@ -710,6 +745,48 @@ Everything is stored in SQLite (`data/otreader.db`), in WAL mode with `synchrono
 `GET /api/v1/system/status` → `persistence` shows `last_successful_write`,
 `last_inventory_snapshot`, errors and the startup recovery report.
 
+### Raw read log
+
+Every tag read is appended to `data/reads/reads-YYYY-MM-DD.csv` (UTC date), whether or not it
+produced an event: before the race, during cooldown, and in antenna tests.
+
+* **Columns:** `record`, `timestamp`, `epc`, `antenna`, `rssi`, `purpose` (`timing` or `test`),
+  `mode`, `host_received_at`, `timestamp_source`, `seen_count`, `channel`, `phase_deg`, `doppler_hz`.
+* **Race start and reset** appear among the reads as rows with `record` set to `race_start` or
+  `race_reset`; tag reads have `read`.
+* **Durability.** Rows are written and synced to disk every 0.5 s, so a crash loses at most about
+  that much. Writing is on a separate thread and never delays timing.
+* **Disk space.** Allow about 160 bytes per read: 200 reads per second is about 115 MB per hour.
+  **Files are never deleted**, so remove or archive old ones yourself. Below
+  `read_log_min_free_mb` logging pauses so the event database does not run out of space. Up to
+  500,000 reads are held in memory meanwhile; after that, new ones are dropped.
+* **Status** is under `read_log` in `/health`, with row counts under `persistence.read_log` in
+  `/api/v1/system/status`. A problem here does not make `/ready` fail.
+
+### Rebuilding a start
+
+If **Start race** was pressed early, late or not at all, and you know the true start time:
+
+```bash
+.venv/bin/python -m app.timing.rebuild_start --start 2026-12-18T09:00:00-05:00 --output starts.csv
+```
+
+The output has one row per tag read in start line mode, in start order: `epc`, `start_time`,
+`seconds_after_start`, `method`, `first_read`, `last_read`, `reads`, `antenna`, `note`.
+
+* **Which read.** `start_time` is the first read at or after the start, as if the button had been
+  pressed then. With `--use last` it is the last read before the tag left the line, which is
+  closer to the real crossing for people who were standing there. Both are always in the file.
+* **Start time** must include a timezone: an offset such as `-05:00`, or `Z` for UTC.
+* **Check the messages.** It prints when Start race and Reset were really pressed, and warns about
+  tags read in the 10 minutes before the start but not after. Those are listed last without a
+  start time; if there are many, the start time given is probably too late.
+* **Options:** `--reads` (log directory, default `data/reads`), `--until` (ignore later reads, for
+  example when the tags start again in a later race; default 12 hours), `--gap` (seconds of silence
+  that mean a tag has left, default 3; raise it if a dense crowd is read less often), `--force`
+  (replace the output file).
+* It only reads the log. OTReader can keep running, and its events are not changed.
+
 ---
 
 ## 11. Callback delivery and retries
@@ -743,7 +820,7 @@ Everything is stored in SQLite (`data/otreader.db`), in WAL mode with `synchrono
 
 ```bash
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest            # 214 tests, ~45 s, no hardware needed
+.venv/bin/python -m pytest            # 260 tests, ~65 s, no hardware needed
 ```
 
 | Test file | Coverage |
@@ -755,8 +832,11 @@ Everything is stored in SQLite (`data/otreader.db`), in WAL mode with `synchrono
 | `test_finish_estimator.py` | Synthetic ideal, noisy, quantised, single, double, plateau, edge, multi-antenna and reappearing profiles; calibration |
 | `test_cooldown_inventory.py`, `test_processor.py` | Cooldown, removal, recovery, pass finalisation, test isolation, commit retry |
 | `test_repository.py` | Ordering, filters, rewind semantics, export, snapshots, callback queue, corruption salvage, recovery |
+| `test_read_log.py` | Raw read log: content, day files, torn lines, disk failure and low space, full stack |
+| `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
 | `test_integration.py` | Full stack + REST API against the LLRP simulator over TCP: connection, discovery, configuration, start/stop, mode change and its failure, Impinj negotiation, generic reader, reconnection after a network drop, keepalive watchdog, reader unavailable at startup, report processing, callbacks, test-mode isolation, restart recovery, concurrent API requests, rewind/replay/export, uptime and offset clocks, auth and limits |
+| `test_mock_reader.py` | Mock reader YAML validation, start and finish schedules, full runs against OTReader compared with the true times |
 
 **Hardware tests** are marked `hardware` and excluded by default:
 
@@ -767,6 +847,58 @@ OTREADER_HARDWARE_HOST=192.168.8.100 .venv/bin/python -m pytest -m hardware -s t
 They connect, print the discovered capabilities and the configuration the reader accepted for
 each mode, inventory for a few seconds per mode, exercise test mode, and check the reader clock
 against the host.
+
+### Mock reader
+
+`app/llrp/mock_reader.py` is a mock LLRP reader that plays a scenario from a YAML file, in real
+time, to an unmodified OTReader:
+
+| Scenario | Defaults in `mock_reader.yaml` |
+|---|---|
+| `start_line` | 20 tags standing at the start until you press Enter, then 1000 tags (those 20 first) spread evenly over 2 minutes, 1–3 reads per tag |
+| `finish_line` | 1000 tags over 30 minutes, crossing times normally distributed (mean 15 min, standard deviation 5 min), each a full RSSI pass |
+
+Run each command in its own terminal, from the repository root:
+
+```bash
+.venv/bin/python -m app.llrp.mock_reader --config mock_reader.yaml   # the reader
+.venv/bin/python -m app.main --config config.mock.yaml               # OTReader, web page on port 2000
+```
+
+For the finish line, add `--scenario finish_line` to the first command and switch OTReader to
+**Finish line** on the web page (or set `application.mode` before its first start).
+
+* **Start.** The scenario begins once OTReader is reading in the matching mode. Until then the
+  mock waits, and warns if OTReader is in the other mode. Each run plays the scenario once; the
+  reader then stays online until Ctrl+C (or use `--exit-when-done`).
+* **Waiting at the start.** With `start_line.waiting_tags` above 0, the mock reads that many tags
+  continuously once OTReader is reading. Press **Enter** in the mock's terminal to start the race.
+  Each waiting tag keeps being read until it crosses. Set it to 0 to start without Enter.
+* **Start race is separate from Enter.** Enter makes the crowd move; **Start race** tells OTReader.
+  Press both together for a normal start, or leave out, delay or anticipate Start race to rehearse
+  mistakes. `waiting` is 1 in the truth file for the tags that stood at the line.
+* **Antenna test.** While OTReader's antenna test (§14, ROSpecID 1199) is running, the mock reports
+  tag 9999 (`300800000000000000009999`) from every antenna in `reader.antennas`, at any point in
+  either scenario. Race tags are not sent meanwhile; if the race is under way, it carries on and
+  those reads are lost. Settings are under `antenna_test`.
+* **Checking results.** The true time of each crossing goes to `truth_file`
+  (`data/mock/truth.csv`), written when the scenario ends or is interrupted. `reads_sent` is 0 for
+  tags that were missed. After Start race, start events match exactly, except that waiting tags are timed at the press.
+  Without it, use each tag's latest event: it is its last read, up to `time_in_field_seconds` after
+  the true time. For finish events, get the error
+  statistics with:
+
+  ```bash
+  .venv/bin/python -m app.timing.calibration --db data/mock/otreader.db --truth data/mock/truth.csv
+  ```
+* **Running again.** Tags stay in cooldown for 5 minutes after an event (except before Start race), so a second run in that
+  time (including a finish straight after a start) produces few or no events. Clear it first with
+  `curl -X DELETE 'http://127.0.0.1:2000/api/v1/tags?confirm=true'`, or change `tags.first_number`.
+* **Outages.** The scenario keeps going if OTReader stops reading or disconnects. Those reads are
+  lost, as at a real race, and counted in the log.
+* **Shorter runs.** Reduce `duration_seconds`, `mean_seconds` and `stddev_seconds` together.
+* **Limits.** It does not model tags competing for air time, so read counts do not drop in dense
+  bunches. Each tag is seen by one antenna only.
 
 ---
 
@@ -807,7 +939,7 @@ curl -X POST localhost:8000/api/v1/test/stop
   first/last seen, seen count, channel, phase, Doppler and host receive time. The summary gives
   reads, unique tags and RSSI minimum/maximum/average for each antenna. The buffer is bounded
   by `test_mode.buffer_size`.
-* Reports are routed by the ROSpecID *in each report*. Test reads never enter the inventory,
+* The test uses its own ROSpecID, 1199. Reports are routed by the ROSpecID *in each report*. Test reads never enter the inventory,
   never create events, never apply cooldown and never trigger callbacks, even if they arrive
   after test mode ends.
 * While test mode is active, `/reader/start`, `/reader/stop` and `/reader/mode` return 409.
@@ -1077,13 +1209,16 @@ milliseconds a minute. So when OTReader starts, it sets the reader's clock from 
 app/
   main.py, services.py, config.py, clock.py, models.py, logging_setup.py
   api/        routes.py, schemas.py
-  llrp/       transport.py, client.py, capabilities.py, configuration.py, events.py, simulator.py
-  timing/     processor.py, finish_estimator.py, cooldown.py, inventory.py, test_mode.py, calibration.py
-  persistence/ repository.py, recovery.py
+  llrp/       transport.py, client.py, capabilities.py, configuration.py, events.py, simulator.py,
+              mock_reader.py
+  timing/     processor.py, finish_estimator.py, cooldown.py, inventory.py, test_mode.py, calibration.py,
+              rebuild_start.py
+  persistence/ repository.py, recovery.py, read_log.py
   callbacks/  dispatcher.py, url_validation.py
 tests/        unit + integration (simulator), hardware/ (opt-in)
 deploy/       otreader.service, logrotate.conf
 config.yaml, requirements.txt, pyproject.toml
+mock_reader.yaml, config.mock.yaml   mock reader scenario and matching OTReader config
 ```
 
 `llrp/transport.py` was added to the suggested structure to keep asyncio framing separate from

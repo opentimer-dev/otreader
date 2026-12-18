@@ -471,13 +471,14 @@ class Repository:
 
     async def recent_event_epcs(self, since_created_us: int) -> list[tuple[str, int]]:
         """(epc, latest created_at_us) for events created since *since_created_us*,
-        excluding tags reset/cleared after that event."""
+        excluding tags reset/cleared after that event and events that start no cooldown."""
 
         def q(c: sqlite3.Connection) -> list[tuple[str, int]]:
             row = c.execute("SELECT value FROM meta WHERE key='inventory_cleared_us'").fetchone()
             cleared = json.loads(row[0]) if row else 0
             rows = c.execute(
-                "SELECT e.epc, MAX(e.created_at_us) FROM events e WHERE e.created_at_us >= ? GROUP BY e.epc",
+                "SELECT e.epc, MAX(e.created_at_us) FROM events e WHERE e.created_at_us >= ?"
+                " AND e.estimation_method != 'last_observation' GROUP BY e.epc",
                 (since_created_us,),
             ).fetchall()
             resets = dict(c.execute("SELECT epc, reset_us FROM tag_resets").fetchall())

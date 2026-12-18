@@ -573,8 +573,8 @@ class SimulatedReader:
     async def inject_read(self, epc: str, **kw: Any) -> int:
         return await self.inject_reads([SimTagRead(epc=epc, **kw)])
 
+    @staticmethod
     def make_pass(
-        self,
         epc: str,
         peak_us: int,
         antenna: int = 1,

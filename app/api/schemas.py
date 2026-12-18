@@ -70,7 +70,7 @@ class TimingEventOut(BaseModel):
     last_seen: str
     observation_count: int
     estimation_method: str = Field(
-        description="first_observation | single_observation | strongest_of_two | two_point_midpoint | "
+        description="first_observation | last_observation | single_observation | strongest_of_two | two_point_midpoint | "
         "rssi_quadratic_fit | rssi_peak_interpolation | rssi_plateau_center | rssi_peak_at_edge | timestamp_median"
     )
     confidence: Literal["high", "medium", "low"]
@@ -201,6 +201,23 @@ class ReaderStatusOut(BaseModel):
     test_mode_active: bool
     last_connected_at: str | None
     last_error: dict[str, Any] | None
+
+
+# ----------------------------------------------------------------- race
+
+
+class RaceStatusOut(BaseModel):
+    started: bool
+    started_at: str | None = Field(description='When the start trigger was received (UTC); null before the start.')
+    source: str | None = Field(description='What triggered the start, e.g. api.')
+    start_line_timing: str = Field(
+        description='last_read (before the trigger: no cooldown, a tag may have several events) | '
+        'first_read (after it: one event per tag, then cooldown)'
+    )
+
+
+class RaceChangeOut(RaceStatusOut):
+    changed: bool = Field(description='False if the race was already in the requested state.')
 
 
 # ----------------------------------------------------------------- callbacks

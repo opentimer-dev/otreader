@@ -90,25 +90,29 @@ class Inventory:
             rec.tracking = tracking
             self.version += 1
 
-    def accept_event(self, event: TimingEvent) -> TagRecord:
-        """Mark an accepted timing event and start the tag's cooldown."""
+    def accept_event(self, event: TimingEvent, cooldown: bool = True) -> TagRecord:
+        """Mark an accepted timing event and, unless *cooldown* is False, start the tag's cooldown."""
         rec = self._tags.get(event.epc)
         if rec is None:
             rec = TagRecord(
                 epc=event.epc, first_seen_us=event.first_seen_us, last_seen_us=event.last_seen_us, mode=event.mode.value
             )
             self._tags[event.epc] = rec
-        entry = self.cooldown.start(event.epc)
+        if cooldown:
+            rec.cooldown_until_us = self.cooldown.start(event.epc).until_utc_us
         rec.event_id = event.event_id
         rec.event_count += 1
         rec.estimated_crossing_us = event.timestamp_us
         rec.last_event_created_us = event.created_at_us
         rec.estimation_method = event.estimation_method.value
         rec.confidence = event.confidence.value
-        rec.cooldown_until_us = entry.until_utc_us
         rec.tracking = False
         self.version += 1
         return rec
+
+    def clear_cooldowns(self) -> int:
+        self.version += 1
+        return self.cooldown.clear_all()
 
     def remove(self, epc: str) -> bool:
         existed = self._tags.pop(epc, None) is not None

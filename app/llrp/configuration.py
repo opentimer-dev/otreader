@@ -16,9 +16,11 @@ names:
   single fixed link profile.
 
 * Impinj inventory search mode (only when the Impinj extensions were negotiated):
-  - start line: ``Single_Target`` with session 2 - each tag is inventoried once
-    and then stays quiet (session-2 persistence) so the reader's time goes to tags
-    not yet read: the classic dense-population strategy.
+  - start line: ``Dual_Target`` with session 2 - the reader works through every tag
+    in the field, then starts over.  People waiting at the line must keep being
+    read: their last read (or the first after the race start) is their start time.
+    ``Single_Target`` would read each tag once and then leave it quiet (session-2
+    persistence) for as long as it stays in the field.
     ``Single_Target_With_Suppression`` (TagFocus) is available via config; it
     only benefits tags that support it.
   - finish line: ``Dual_Target`` with session 0 - tags are re-inventoried

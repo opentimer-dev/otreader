@@ -1,0 +1,55 @@
+# Scenario for the mock LLRP reader (README section 12):
+#   python -m app.llrp.mock_reader --config mock_reader.yaml
+
+scenario: start_line              # start_line | finish_line (or use --scenario)
+seed: 42                          # same seed = same tags, times and RSSI; null = different every run
+truth_file: data/mock/truth.csv   # true crossing times, overwritten by each run; null = do not write
+
+reader:
+  host: 127.0.0.1                 # address to listen on; 0.0.0.0 to accept OTReader from another machine
+  port: 5084
+  impinj: true                    # false = generic LLRP reader without Impinj extensions
+  antennas: [1, 2]                # each tag crosses one of these, chosen at random
+  clock_offset_ms: 0              # reader clock minus host clock
+
+tags:
+  count: 1000
+  epc_prefix: "3008"              # EPC = prefix + zero-padded tag number, 24 hex digits
+  first_number: 1
+
+# Hundreds of tags in a short period.
+start_line:
+  waiting_tags: 20                # people standing at the start: read continuously until you press Enter,
+                                  # then the first to cross; 0 = no waiting, the race starts by itself
+  waiting_read_interval_seconds: 0.25   # time between reads of each waiting tag
+  start_delay_seconds: 2          # wait after OTReader starts reading (only when waiting_tags is 0)
+  duration_seconds: 120
+  distribution: uniform           # uniform | normal
+  min_reads_per_tag: 1
+  max_reads_per_tag: 3
+  time_in_field_seconds: 3        # repeat reads of a tag fall within this time of its first read
+  missed_tag_probability: 0       # 0.01 = 1% of tags are never read
+  peak_rssi_dbm: -55
+  peak_rssi_stddev_db: 4          # variation between tags
+
+# Hundreds of tags over 30 minutes, bunched around the middle.
+finish_line:
+  start_delay_seconds: 2
+  duration_seconds: 1800
+  distribution: normal            # uniform | normal
+  mean_seconds: 900               # busiest moment; null = duration / 2
+  stddev_seconds: 300             # about 68% of tags cross within mean +/- this; null = duration / 6
+  pass_seconds: 1.2               # how long each tag is in the field
+  read_interval_ms: 25            # time between reads of one tag during its pass
+  rssi_noise_db: 1.5
+  missed_read_probability: 0.1    # share of individual reads lost
+  missed_tag_probability: 0
+  peak_rssi_dbm: -45
+  peak_rssi_stddev_db: 4
+
+# While OTReader's antenna test is running, one tag is reported from every antenna in
+# reader.antennas and the race scenario's reads are lost. Works at any time, with either scenario.
+antenna_test:
+  tag_number: 9999                # EPC is made like the others: 300800000000000000009999
+  read_interval_seconds: 0.1      # time between reads on each antenna
+  rssi_dbm: -50

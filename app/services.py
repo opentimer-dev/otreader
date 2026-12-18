@@ -14,10 +14,11 @@ from typing import Any
 from app.callbacks.dispatcher import CallbackDispatcher
 from app.callbacks.url_validation import CallbackURLError, redact_url
 from app.clock import Clock, SystemClock, iso_us
-from app.config import AppConfig
-from app.llrp.client import ReaderManager
+from app.config import AppConfig, OperatingMode
+from app.llrp.client import ReaderManager, ReaderStateError
 from app.llrp.transport import LLRPConnection
-from app.models import TimingEvent
+from app.models import Observation, ReportPurpose, TimingEvent
+from app.persistence.read_log import ReadLog
 from app.persistence.recovery import prepare_database, recover_state
 from app.persistence.repository import Repository
 from app.timing.cooldown import CooldownTracker
@@ -53,8 +54,10 @@ class Services:
         self.engine = TimingEngine(
             config.timing, self.inventory, self.clock, self._commit, self._on_committed, self.test_buffer
         )
+        app_cfg = config.application
+        self.read_log = ReadLog(self.data_dir / 'reads', self.clock, app_cfg.read_log, app_cfg.read_log_min_free_mb)
         self.reader = ReaderManager(
-            config, self.engine.handle, clock=self.clock, persist_state=self._persist_reader_state,
+            config, self._handle_reads, clock=self.clock, persist_state=self._persist_reader_state,
             connection_factory=connection_factory,
         )
         self.runtime: dict[str, Any] = {}
@@ -73,10 +76,15 @@ class Services:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.database_report = await asyncio.to_thread(prepare_database, self.db_path)
         await self.repo.open()
-        self.recovery_report = await recover_state(
-            self.repo, self.inventory, self.config.timing.cooldown_seconds, self.clock.now_us()
-        )
         self.runtime = await self.repo.get_meta(RUNTIME_KEY, {}) or {}
+        race = self.runtime.get('race')
+        self.recovery_report = await recover_state(
+            self.repo, self.inventory, self.config.timing.cooldown_seconds, self.clock.now_us(),
+            race['started_at_us'] if race else None,
+        )
+        if race:
+            self.engine.race_started = True
+            log.warning('Resuming a race started at %s; reset it before the next race', iso_us(race['started_at_us']))
 
         url = self.runtime["callback_url"] if "callback_url" in self.runtime else self.config.callbacks.url
         await self.dispatcher.start(None)
@@ -86,6 +94,7 @@ class Services:
             except CallbackURLError as exc:
                 log.error("Configured callback URL %s rejected: %s; callbacks disabled", redact_url(url), exc)
 
+        self.read_log.start()
         await self.engine.start()
         self._last_snapshot_version = self.inventory.version
         self._last_snapshot_mono = self.clock.monotonic()
@@ -99,6 +108,7 @@ class Services:
         log.info("Shutting down...")
         await self.reader.shutdown()  # stop tag ingestion first
         await self.engine.stop()  # finalise open passes, drain commits
+        await asyncio.to_thread(self.read_log.stop)
         if self._snapshot_task is not None:
             self._snapshot_task.cancel()
             try:
@@ -115,6 +125,14 @@ class Services:
         log.info("Shutdown complete")
 
     # ---------------------------------------------------------------- wiring
+
+    def _handle_reads(self, observations: list[Observation], purpose: ReportPurpose, mode: OperatingMode | None) -> None:
+        # Logged first, so the reads are kept even if processing them fails.
+        try:
+            self.read_log.add_reads(observations, purpose.value, mode.value if mode else None)
+        except Exception:
+            log.exception('Could not add reads to the raw read log')
+        self.engine.handle(observations, purpose, mode)
 
     async def _commit(self, event: TimingEvent, observations: list[dict[str, Any]], row: dict[str, Any] | None) -> int | None:
         return await self.repo.insert_event(event, observations, row, create_callback=self.dispatcher.enabled)
@@ -166,6 +184,57 @@ class Services:
         self.runtime["callback_url"] = None
         await self._persist_runtime()
 
+    def race_status(self) -> dict[str, Any]:
+        race = self.runtime.get('race') or {}
+        started = self.engine.race_started
+        return {
+            'started': started,
+            'started_at': iso_us(race.get('started_at_us')),
+            'source': race.get('source'),
+            'start_line_timing': 'first_read' if started else 'last_read',
+        }
+
+    async def start_race(self, source: str = 'api') -> dict[str, Any]:
+        """The race start trigger.  Any trigger (API, later a GPIO pin) calls this.
+
+        Takes effect at once; a second trigger changes nothing."""
+        if self.engine.race_started:
+            return self.race_status() | {'changed': False}
+        if self.reader.mode != OperatingMode.START_LINE:
+            raise ReaderStateError('the race can only be started in start_line mode')
+        now = self.clock.now_us()
+        self.engine.start_race()
+        self.read_log.add_marker('race_start', self.reader.mode.value)
+        self.runtime['race'] = {'started_at_us': now, 'source': source}
+        log.info('Race started (%s) at %s', source, iso_us(now))
+        await self._persist_race()
+        return self.race_status() | {'changed': True}
+
+    async def reset_race(self, reason: str = 'api') -> dict[str, Any]:
+        """Undo the race start: back to last-read timing without cooldown."""
+        changed = self.engine.race_started
+        self.engine.reset_race()
+        self.runtime['race'] = None
+        if changed:
+            self.read_log.add_marker('race_reset', self.reader.mode.value)
+            log.info('Race start reset (%s)', reason)
+            await self._persist_race()
+        return self.race_status() | {'changed': changed}
+
+    async def _persist_race(self) -> None:
+        # A storage problem must not undo or block the trigger; it is only needed after a restart.
+        try:
+            await self._persist_runtime()
+            await self.snapshot(force=True)  # so a crash cannot bring back cleared cooldowns
+        except Exception:
+            log.exception('Failed to persist the race state')
+
+    async def set_mode(self, mode: OperatingMode) -> dict[str, Any]:
+        result = await self.reader.set_mode(mode)
+        if result['changed']:
+            await self.reset_race('mode change')  # the next start needs its own trigger
+        return result
+
     async def remove_tag(self, epc: str) -> bool:
         existed = self.engine.remove_tag(epc)
         await self.repo.remove_inventory_tag(epc)
@@ -190,6 +259,7 @@ class Services:
             "last_error": h["last_error"] or self.snapshot_error or self.engine.last_commit_error,
             "write_failures": h["write_failures"],
             "uncommitted_events": self.engine.stats()["uncommitted_events"],
+            'read_log': self.read_log.status(),
             "startup_database_check": self.database_report,
             "startup_recovery": self.recovery_report,
         }

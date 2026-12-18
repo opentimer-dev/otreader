@@ -68,7 +68,7 @@ def _default_start_profile() -> InventoryProfileConfig:
         session=2,
         tag_population=256,
         tag_transit_time_ms=0,
-        impinj_search_mode=ImpinjSearchMode.SINGLE_TARGET,
+        impinj_search_mode=ImpinjSearchMode.DUAL_TARGET,
         rf_mode="auto",
         rf_mode_strategy="robust",
         enable_impinj_peak_rssi=True,
@@ -193,6 +193,10 @@ class ApplicationConfig(_Strict):
     log_backup_count: int = Field(default=10, ge=0)
     data_directory: str = "./data"
     persistence_interval: float = Field(default=5.0, gt=0, le=3600)
+    read_log: bool = Field(default=True, description='Log every tag read to data_directory/reads (one CSV per UTC day).')
+    read_log_min_free_mb: int = Field(
+        default=500, ge=0, description='Pause the read log below this much free disk space, to protect the database.'
+    )
     auto_start_inventory: bool = Field(default=False, description="Start inventory on first boot once connected.")
     resume_inventory_on_restart: bool = Field(
         default=True, description="Restore the persisted 'inventory running' state after a restart/crash."
@@ -206,6 +210,10 @@ class ApplicationConfig(_Strict):
 
 class TimingConfig(_Strict):
     cooldown_seconds: float = Field(default=300.0, ge=0)
+    start_last_read_window_seconds: float = Field(
+        default=3.0, gt=0, le=60,
+        description='Before the race start trigger: silence after which a tag has left and its last read is reported.',
+    )
     finish_estimation_window_seconds: float = Field(
         default=2.0, gt=0, le=60, description="Quiet period after the last read before a pass is finalised."
     )

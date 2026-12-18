@@ -77,7 +77,7 @@ def test_start_line_rospec_for_impinj():
     msg = unpack_message(pack_message(build_add_rospec(plan, FEATURE_LEVELS[0])))  # validates via pyllrp
     assert _param(msg, P.ROSpec_Parameter).ROSpecID == ROSPEC_ID_START_LINE
     assert _param(msg, P.C1G2SingulationControl_Parameter).Session == 2
-    assert _param(msg, P.ImpinjInventorySearchMode_Parameter).InventorySearchMode == P.ImpinjInventorySearchType.Single_Target
+    assert _param(msg, P.ImpinjInventorySearchMode_Parameter).InventorySearchMode == P.ImpinjInventorySearchType.Dual_Target
     assert _param(msg, P.C1G2RFControl_Parameter).ModeIndex == 2
     sel = _param(msg, P.TagReportContentSelector_Parameter)
     assert sel.EnableROSpecID and sel.EnableAntennaID and sel.EnablePeakRSSI and sel.EnableFirstSeenTimestamp

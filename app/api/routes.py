@@ -92,6 +92,7 @@ async def health(svc: Svc) -> dict[str, Any]:
         "reader": {"state": svc.reader.state.value, "connected": svc.reader.connected},
         "persistence": {"healthy": p["healthy"], "last_successful_write": p["last_successful_write"],
                         "last_error": p["last_error"]},
+        'read_log': {k: p['read_log'][k] for k in ('enabled', 'healthy', 'last_error')},
     }
 
 
@@ -126,7 +127,7 @@ async def system_config(svc: Svc) -> dict[str, Any]:
 async def reader_status(svc: Svc) -> dict[str, Any]:
     """Connection state (including transitional states), reader identity, mode, inventory state,
     last connection time, last error, reconnect progress, clock offset and counters."""
-    return svc.reader.status()
+    return svc.reader.status() | {'race': svc.race_status()}
 
 
 @router.get("/reader/capabilities", tags=["reader"], summary="Discovered reader capabilities")
@@ -193,7 +194,31 @@ async def reader_mode(body: S.ModeRequest, svc: Svc) -> dict[str, Any]:
     was running.  On failure the previous mode is restored and 502 is returned; the response never
     reports the new mode as active unless the reader accepted it.  If the reader is not connected
     the mode is stored and applied on connection (``applied_to_reader: false``)."""
-    return await svc.reader.set_mode(body.mode)
+    return await svc.set_mode(body.mode)
+
+
+# ======================================================================= race
+
+
+@router.get('/race', tags=['race'], response_model=S.RaceStatusOut, summary='Race start status')
+async def race_status(svc: Svc) -> dict[str, Any]:
+    return svc.race_status()
+
+
+@router.post('/race/start', tags=['race'], response_model=S.RaceChangeOut, responses=ERR, summary='Start the race')
+async def race_start(svc: Svc) -> dict[str, Any]:
+    """The race start trigger for start line mode.  Until it arrives, each tag's *last* read is
+    reported when the tag leaves, with no cooldown.  From then on, each tag's *first* read is
+    reported and its cooldown begins.  Repeating the call changes nothing (``changed: false``) and
+    keeps the original time.  Refused (409) in finish line mode."""
+    return await svc.start_race('api')
+
+
+@router.post('/race/reset', tags=['race'], response_model=S.RaceChangeOut, summary='Undo the race start')
+async def race_reset(svc: Svc) -> dict[str, Any]:
+    """Returns to last-read timing without cooldown: use it after a false start and before the next
+    race.  Changing the operating mode also resets the race.  Events are kept."""
+    return await svc.reset_race('api')
 
 
 # ======================================================================= tags

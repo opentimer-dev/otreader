@@ -39,7 +39,8 @@ class ReportPurpose(StrEnum):
 
 
 class EstimationMethod(StrEnum):
-    FIRST_OBSERVATION = "first_observation"  # start line
+    FIRST_OBSERVATION = "first_observation"  # start line, after the race start trigger
+    LAST_OBSERVATION = 'last_observation'  # start line, before (or without) the trigger
     SINGLE_OBSERVATION = "single_observation"
     STRONGEST_OF_TWO = "strongest_of_two"
     TWO_POINT_MIDPOINT = "two_point_midpoint"

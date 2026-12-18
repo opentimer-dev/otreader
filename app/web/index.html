@@ -107,6 +107,11 @@
       <button id="btn-start" class="primary">Start reading</button>
       <button id="btn-stop" class="danger">Stop reading</button>
     </div>
+    <div class="row" id="race-row"><span class="label">Race</span>
+      <button id="btn-race-start" class="primary">Start race</button>
+      <button id="btn-race-reset">Reset</button>
+      <span id="race-note" class="muted"></span>
+    </div>
     <div class="row"><span class="label">Reader clock</span>
       <button id="btn-sync-time" title="Set the reader's clock from this server's clock (not allowed while reading)">Set reader clock</button>
       <span id="sync-note" class="muted"></span>
@@ -368,6 +373,14 @@ function renderControls() {
     b.disabled = busy || testing;
     b.classList.toggle("active", !!st && st.mode === b.dataset.mode);
   }
+  const race = (st && st.race) || { started: false };
+  $("race-row").style.display = st && st.mode === "start_line" ? "" : "none";
+  // Not tied to "busy": the start must never wait for another operation.
+  $("btn-race-start").disabled = !st || race.started || !!S.raceBusy;
+  $("btn-race-reset").disabled = !race.started || !!S.raceBusy;
+  $("race-note").textContent = race.started
+    ? `Started ${race.started_at.slice(0, 10)} ${fmtTime(race.started_at)} UTC · timing each tag's first read`
+    : "Not started · timing each tag's last read, no cooldown";
   $("btn-sync-time").disabled = busy || reading || testing;
   $("sync-note").textContent = reading || testing ? "stop reading to set the clock" : "";
   $("btn-test-start").disabled = busy || !connected || testing;
@@ -391,6 +404,26 @@ $("btn-start").onclick = () => operate("Start reading", () => api("POST", "/read
 $("btn-stop").onclick = () => {
   if (!confirm("Stop reading? No timing events will be recorded until reading is started again.")) return;
   operate("Stop reading", () => api("POST", "/reader/stop"));
+};
+async function raceAction(label, path) {
+  if (S.raceBusy) return;
+  S.raceBusy = true; renderControls();
+  try {
+    const r = await api("POST", path);
+    toast(label + (r.started_at ? " at " + fmtTime(r.started_at) + " UTC" : ""), "ok", 5000);
+    if (r.started && S.status && !S.status.inventorying) toast("The reader is not reading: no start times are being recorded.", "error", 9000);
+  } catch (e) {
+    toast(label + " failed: " + e.message, "error", 9000);
+  } finally {
+    S.raceBusy = false;
+    await refreshStatus();
+  }
+}
+// No confirmation: the moment matters, and Reset undoes an accidental press.
+$("btn-race-start").onclick = () => raceAction("Race started", "/race/start");
+$("btn-race-reset").onclick = () => {
+  if (confirm("Reset the race start? Tags will again be timed by their last read, without cooldown, until the race is started."))
+    raceAction("Race reset", "/race/reset");
 };
 for (const b of [$("btn-mode-start"), $("btn-mode-finish")]) {
   b.onclick = async () => {

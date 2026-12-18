@@ -156,7 +156,8 @@ async def test_start_line_mode_via_api(tmp_path, sim):
         assert sim.rospec_state == {ROSPEC_ID_START_LINE: P.ROSpecState.Active}
         spec = sim.rospecs[ROSPEC_ID_START_LINE]
         assert spec.getFirstParameterByClass(P.C1G2SingulationControl_Parameter).Session == 2
-        assert spec.getFirstParameterByClass(P.ImpinjInventorySearchMode_Parameter).InventorySearchMode == 1
+        assert spec.getFirstParameterByClass(P.ImpinjInventorySearchMode_Parameter).InventorySearchMode == 2
+        assert (await client.post('/api/v1/race/start')).json()['changed']
         # Dense start: many tags at once, one event each, reader timestamps preserved.
         now = reader_now(sim)
         from app.llrp.simulator import SimTagRead
@@ -365,6 +366,7 @@ async def test_rewind_replay_and_export_api(tmp_path, sim):
     async with running(tmp_path, sim.port, application={"mode": "start_line"}) as (svc, client, _):
         await connected(svc)
         await client.post("/api/v1/reader/start")
+        await client.post('/api/v1/race/start')
         for i in range(5):
             await sim.inject_read(f"3008{i:020X}", rssi=-50)
         await wait_for(lambda: svc.engine.stats()["counters"].get("events_start_line") == 5)
@@ -469,3 +471,50 @@ async def test_web_ui_served_at_root_without_auth(tmp_path, sim):
         assert "https://" not in page  # self-contained: works on a race LAN without internet
         assert (await client.get("/api/v1/reader/status")).status_code == 401  # API still protected
         assert "/" not in (await client.get("/openapi.json")).json()["paths"]
+
+
+# --------------------------------------------------------------------------- race start
+
+
+async def test_race_start_api(tmp_path, sim):
+    async with running(tmp_path, sim.port) as (svc, client, _):
+        await connected(svc)
+        r = await client.post('/api/v1/race/start')
+        assert r.status_code == 409 and 'start_line' in r.json()['error']['message']
+        await client.put('/api/v1/reader/mode', json={'mode': 'start_line'})
+        assert (await client.get('/api/v1/race')).json() == {
+            'started': False, 'started_at': None, 'source': None, 'start_line_timing': 'last_read'}
+        first = (await client.post('/api/v1/race/start')).json()
+        assert first['started'] and first['changed'] and first['source'] == 'api'
+        again = (await client.post('/api/v1/race/start')).json()
+        assert not again['changed'] and again['started_at'] == first['started_at']
+        status = (await client.get('/api/v1/reader/status')).json()
+        assert status['race']['start_line_timing'] == 'first_read'
+        assert (await client.post('/api/v1/race/reset')).json()['changed']
+        assert not (await client.get('/api/v1/race')).json()['started']
+        # Leaving start line mode ends the race start, so the next race needs its own trigger.
+        await client.post('/api/v1/race/start')
+        await client.put('/api/v1/reader/mode', json={'mode': 'finish_line'})
+        await client.put('/api/v1/reader/mode', json={'mode': 'start_line'})
+        assert not (await client.get('/api/v1/race')).json()['started']
+
+
+async def test_restart_keeps_the_race_state_and_never_adds_cooldowns_before_it(tmp_path, sim):
+    mode = {'application': {'mode': 'start_line'}}
+    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
+        await connected(svc)
+        await client.post('/api/v1/reader/start')
+        await sim.inject_read(EPC)
+        await wait_for(svc.repo.event_count)
+    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
+        assert not svc.inventory.in_cooldown(EPC)
+        await wait_for(lambda: sim.active_rospec())
+        started = (await client.post('/api/v1/race/start')).json()['started_at']
+        await sim.inject_read(EPC)
+        await wait_for(lambda: svc.inventory.in_cooldown(EPC))
+    async with running(tmp_path, sim.port, **mode) as (svc, client, _):
+        race = (await client.get('/api/v1/race')).json()
+        assert race['started'] and race['started_at'] == started
+        assert svc.inventory.in_cooldown(EPC)
+        methods = [e['estimation_method'] for e in await events(client, order_by='sequence')]
+        assert methods == ['last_observation', 'first_observation']

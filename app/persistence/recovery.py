@@ -109,12 +109,14 @@ def salvage(src: Path, dst: Path) -> dict[str, int]:
     return counts
 
 
-async def recover_state(repo: Repository, inventory: Inventory, cooldown_seconds: float, now_us: int) -> dict[str, Any]:
+async def recover_state(repo: Repository, inventory: Inventory, cooldown_seconds: float, now_us: int,
+                        race_started_us: int | None = None) -> dict[str, Any]:
     rows = await repo.load_inventory()
     records, cooldowns = inventory.restore(rows)
     reinstated = 0
     if cooldown_seconds > 0:
-        since = now_us - int(cooldown_seconds * 1_000_000)
+        # The race start cleared every earlier cooldown.
+        since = max(now_us - int(cooldown_seconds * 1_000_000), race_started_us or 0)
         for epc, created in await repo.recent_event_epcs(since):
             if not inventory.in_cooldown(epc):
                 if inventory.restore_cooldown(epc, created + int(cooldown_seconds * 1_000_000)):

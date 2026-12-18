@@ -1,0 +1,20 @@
+# OTReader configuration for testing against the mock LLRP reader.
+# Events go to data/mock, separate from real timing data.
+
+reader:
+  host_file: null
+  host: 127.0.0.1
+  port: 5084
+  reconnect_interval: 1
+  reconnect_max_interval: 5
+  time_sync:
+    enabled: false                # the mock reader has no SSH shell
+
+application:
+  mode: start_line                # must match the mock reader's scenario
+  data_directory: ./data/mock
+  auto_start_inventory: true
+
+api:
+  host: 127.0.0.1
+  port: 2000
