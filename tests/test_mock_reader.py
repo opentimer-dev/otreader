@@ -127,7 +127,9 @@ async def play(tmp_path, cfg, expected, mode, between=None, start_signal=None, r
     player = ScenarioPlayer(cfg, sim)
     await sim.start()
     try:
-        async with running(tmp_path, sim.port, application={'mode': mode}) as (svc, client, _):
+        # The truth is in reader time; a stepping host clock (WSL) must not trigger a correction.
+        async with running(tmp_path, sim.port, application={'mode': mode},
+                           timing={'clock_mode': 'reader'}) as (svc, client, _):
             await connected(svc)
             waiting = asyncio.create_task(player.wait_until_reading())
             assert (await client.post('/api/v1/reader/start')).status_code == 200

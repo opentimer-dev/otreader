@@ -259,14 +259,16 @@ long ago the last activity was (§10, "Restarting during a race").
 
 **Web page.** Open `http://<host>:<api.port>/` in a browser for the operator page:
 
-* **Reader:** manufacturer, model, serial number, firmware, Impinj extensions, reader clock offset,
-  temperature and the last error, plus antennas with connection status and gain. The full
-  capability details are in a collapsible section.
+* **Reader:** manufacturer, model, serial number and state. Point at the **i** icon (or click or tap
+  it to keep it open) for everything else: firmware, Impinj extensions, address, reader clock offset,
+  temperature, the last error, and the reader's capabilities, including antenna gain. The icon turns
+  amber when the details explain a problem. Antenna connections are shown under Live status.
 * **Race:** in start line mode, **Start race** and **Reset** (§7), with the time of the start. Pressing
   **Enter** anywhere on the page also starts the race, if it has not started yet. The browser window must
   have the keyboard focus. Until the race starts, use Space to press a button from the keyboard.
-* **Control:** connect, reconnect and disconnect; choose the **Start line** or **Finish line**
-  profile, with the settings the reader actually accepted; **Start reading** and
+* **Control:** the plug icon shows whether the reader is connected (green) or not (amber while
+  retrying); click it to connect or disconnect. The circular arrows reconnect. Choose the start line
+  (**Start**, green flag) or finish line (**Finish**, checkered flag) profile, with the settings the reader actually accepted behind the **i** icon (amber if it refused any); **Start reading** and
   **Stop reading**. Actions that interrupt timing ask for confirmation.
 * **Antenna test:** **Start test** and **Stop test** under Antenna test in the Control section run the
   same test as the console client (§14). Timing controls are locked while it runs.

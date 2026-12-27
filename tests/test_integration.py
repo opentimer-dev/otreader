@@ -468,7 +468,7 @@ async def test_web_ui_served_at_root_without_auth(tmp_path, sim):
         assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
         page = r.text
         for element_id in ("reader-info", "btn-mode-start", "btn-mode-finish", "btn-start", "btn-stop",
-                           "btn-test-start", "btn-test-stop", "meters", "antenna-rows"):
+                           "btn-test-start", "btn-test-stop", "meters", "reader-tip", "caps-info"):
             assert f'id="{element_id}"' in page
         assert "https://" not in page  # self-contained: works on a race LAN without internet
         assert (await client.get("/api/v1/reader/status")).status_code == 401  # API still protected
