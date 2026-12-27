@@ -294,6 +294,20 @@ class StartButtonConfig(_Strict):
                              description='The pin must stay low this long to count as a press (and high to release).')
 
 
+class DisplayConfig(_Strict):
+    """The touchscreen display program (python -m display); OTReader itself ignores this section."""
+
+    api_url: str | None = Field(default=None, description='OTReader API; null = http://127.0.0.1:<api.port>.')
+    framebuffer: str = Field(default='/dev/fb0', description='Framebuffer device of the display.')
+    touch_device: str = Field(default='auto', description='Touch input device, e.g. /dev/input/event0; auto finds it.')
+    rotate: Literal[0, 180] = Field(default=0, description='180 for a display mounted upside down.')
+    refresh_seconds: float = Field(default=0.5, ge=0.1, le=10, description='How often OTReader is asked for news.')
+    confirm_seconds: float = Field(default=3.0, ge=1, le=30,
+                                   description='Time to tap a second time to confirm, e.g. START RACE.')
+    font: str | None = Field(default=None, description='TrueType font file; null = DejaVu Sans.')
+    font_bold: str | None = Field(default=None, description='Bold TrueType font file; null = DejaVu Sans Bold.')
+
+
 class AppConfig(_Strict):
     reader: ReaderConfig
     application: ApplicationConfig = Field(default_factory=ApplicationConfig)
@@ -302,6 +316,7 @@ class AppConfig(_Strict):
     api: APIConfig = Field(default_factory=APIConfig)
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     start_button: StartButtonConfig = Field(default_factory=StartButtonConfig)
+    display: DisplayConfig = Field(default_factory=DisplayConfig)
 
     @property
     def data_path(self) -> Path:

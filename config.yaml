@@ -127,3 +127,15 @@ start_button:
   gpio: 27                        # BCM GPIO number (GPIO27 is header pin 13)
   chip: auto                      # auto finds the chip with line GPIO<n>; or e.g. /dev/gpiochip0
   debounce_ms: 50                 # the pin must stay low this long to count as a press
+
+# Touchscreen display (800x480), a separate program: python -m display --config config.yaml
+# OTReader itself ignores this section.
+display:
+  api_url: null                   # null = http://127.0.0.1:<api.port>
+  framebuffer: /dev/fb0
+  touch_device: auto              # auto finds the touchscreen; or e.g. /dev/input/event0
+  rotate: 0                       # 0 | 180 (display mounted upside down)
+  refresh_seconds: 0.5            # how often OTReader is asked for news
+  confirm_seconds: 3.0            # time to tap a second time, e.g. on START RACE
+  font: null                      # null = DejaVu Sans (installed on Raspberry Pi OS)
+  font_bold: null

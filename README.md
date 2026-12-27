@@ -36,6 +36,7 @@ drops an accepted event because a callback failed.
 15. [Example integration with race timing software](#15-example-integration-with-race-timing-software)
 16. [Timekeeping](#16-timekeeping)
 17. [Security and operations](#17-security-and-operations)
+18. [Touchscreen display](#18-touchscreen-display)
 
 ---
 
@@ -179,7 +180,7 @@ cp config.yaml config.local.yaml               # edit reader.host etc.
 ```
 
 Runtime dependencies: `pyllrp`, `fastapi`, `uvicorn`, `pydantic`, `PyYAML`, `httpx`, `asyncssh`,
-`gpiod` (race start button).
+`gpiod` (race start button), `Pillow` and `numpy` (touchscreen display).
 SQLite comes with Python.
 
 ---
@@ -238,6 +239,7 @@ ERROR: Invalid configuration in config.yaml:
 | `start_button.enabled` | true | Watch the race start button on a GPIO pin (§7). Without GPIO hardware OTReader logs that once and runs on |
 | `start_button.gpio` | 27 | BCM GPIO number (GPIO27 is pin 13 of the Raspberry Pi header). The button connects it to ground; the internal pull-up is used |
 | `start_button.chip` | auto | GPIO chip device; auto searches for the line named `GPIO<n>`, which works on every Pi model |
+| `display.*` | | Touchscreen display program (§18); OTReader ignores this section |
 | `start_button.debounce_ms` | 50 | The pin must stay low this long to count as a press, and high this long before the next press |
 
 ---
@@ -632,7 +634,7 @@ curl -X PUT localhost:8000/api/v1/reader/mode -H 'content-type: application/json
 | Method | Path | Description |
 |---|---|---|
 | GET | `/race` | `started`, `started_at`, `source` and `start_line_timing` (`last_read` or `first_read`). Also under `race` in `/reader/status` |
-| POST | `/race/start` | The race start trigger (§7). Repeating it changes nothing (`changed: false`). 409 in finish line mode |
+| POST | `/race/start` | The race start trigger (§7). Repeating it changes nothing (`changed: false`). 409 in finish line mode. Optional `?source=display` (used by the touchscreen); the race status shows the source: `api`, `display` or `gpio` |
 | POST | `/race/reset` | Back to last-read timing without cooldown |
 
 ### Tags (active inventory)
@@ -892,6 +894,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_read_log.py` | Raw read log: content, day files, torn lines, disk failure and low space, full stack |
 | `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
+| `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, two-tap confirmation, errors, a tap starting the race on a full stack |
 | `test_start_button.py` | GPIO start button with a fake GPIO library: debouncing, spikes, a button held at start, pull-up setup, finding the pin, retries, race start only in start line mode |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
 | `test_integration.py` | Full stack + REST API against the LLRP simulator over TCP: connection, discovery, configuration, start/stop, mode change and its failure, Impinj negotiation, generic reader, reconnection after a network drop, keepalive watchdog, reader unavailable at startup, report processing, callbacks, test-mode isolation, restart recovery, concurrent API requests, rewind/replay/export, uptime and offset clocks, auth and limits |
@@ -1262,6 +1265,63 @@ milliseconds a minute. So when OTReader starts, it sets the reader's clock from 
   `deploy/logrotate.conf`); neither interrupts operation.
 * `DELETE /tags` requires `?confirm=true` to prevent accidental clears on race day.
 
+## 18. Touchscreen display
+
+A separate program, `python -m display` (or `otreader-display`), shows OTReader on an 800x480
+touchscreen such as the Raspberry Pi 7" display. It draws straight to the Linux framebuffer
+(`/dev/fb0`) and reads taps from the touchscreen (`/dev/input/event*`), so no desktop is
+needed. It talks to OTReader only through the REST API, like the web page: if the display
+program fails, timing carries on, and if OTReader is down, the display says so and keeps trying.
+
+```bash
+.venv/bin/python -m display --config config.yaml
+.venv/bin/python -m display --config config.yaml --png /tmp/display.png   # no display: PNG frames
+```
+
+**Screens.** A status bar at the top shows the reader state (green: reading; amber: connected
+but not reading, connecting or antenna test; red: not connected or OTReader offline), the
+profile, whether the race has started, and the time. The bar at the bottom switches screens:
+
+* **Race.** Start line, before the start: a big **START RACE** button with the tags seen and the
+  tags and reads per second. After the start: the start time, what started it (touchscreen, start
+  button, web page or API) and a large race clock, with **Undo start** for an early press. Finish
+  line: the six latest finishes (time to a tenth, the end of the EPC, antenna).
+* **Antennas.** One tile per antenna: connected or not, reading, the latest signal (dBm) with a
+  meter and peak mark like the web page, tags and reads. Below, tags read per second for the last
+  two minutes.
+* **Reader.** Reader model, serial number, state and address, and the **web page address** of
+  this device, so you can find it from a phone. Buttons for the profile (Start / Finish), Start
+  or Stop reading, and Reconnect (Connect now when not connected).
+
+**Two taps for anything that matters.** START RACE, Undo start, Stop reading, a profile change
+while reading and Reconnect while reading turn amber with "Tap again" on the first tap, and act
+only on a second tap within `display.confirm_seconds` (3 s). A tap anywhere else cancels.
+
+**Settings** are in the `display` section of OTReader's `config.yaml` (OTReader ignores them);
+the API port and key come from its `api` section. `touch_device: auto` picks the first
+touchscreen in `/proc/bus/input/devices`; multi-touch panels and single-touch USB panels both
+work, scaled to the screen. `rotate: 180` turns the picture and the taps for a display mounted
+upside down. The framebuffer's own size and pixel format are used (16 or 32 bit); a picture for a
+screen of another size is scaled to fit. Fonts are DejaVu Sans, installed on Raspberry Pi OS.
+
+**Running as a service** (after OTReader's own service, §5):
+
+```bash
+sudo usermod -aG video,input otreader          # framebuffer and touchscreen
+sudo cp /opt/otreader/deploy/otreader-display.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now otreader-display
+```
+
+The Linux text console also draws on the framebuffer: its login prompt and blinking cursor can
+show through, and it blanks the screen after 10 minutes. On a Pi used only for timing, stop the
+login prompt on the screen and add to the single line in `/boot/firmware/cmdline.txt`:
+
+```bash
+sudo systemctl disable --now getty@tty1
+# append to /boot/firmware/cmdline.txt:  consoleblank=0 vt.global_cursor_default=0
+```
+
 ## Project layout
 
 ```
@@ -1274,8 +1334,9 @@ app/
               rebuild_start.py, live_status.py
   persistence/ repository.py, recovery.py, read_log.py, race_state.py
   callbacks/  dispatcher.py, url_validation.py
+display/      touchscreen display program: app.py, screens.py, ui.py, framebuffer.py, touch.py, client.py
 tests/        unit + integration (simulator), hardware/ (opt-in)
-deploy/       otreader.service, logrotate.conf
+deploy/       otreader.service, otreader-display.service, logrotate.conf
 config.yaml, requirements.txt, pyproject.toml
 mock_reader.yaml, config.mock.yaml   mock reader scenario and matching OTReader config
 ```

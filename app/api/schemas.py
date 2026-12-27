@@ -209,7 +209,7 @@ class ReaderStatusOut(BaseModel):
 class RaceStatusOut(BaseModel):
     started: bool
     started_at: str | None = Field(description='When the start trigger was received (UTC); null before the start.')
-    source: str | None = Field(description='What triggered the start: api or gpio (the start button).')
+    source: str | None = Field(description='What triggered the start: api, display (the touchscreen) or gpio (the start button).')
     recovered: bool = Field(description='The start was restored after OTReader restarted.')
     start_line_timing: str = Field(
         description='last_read (before the trigger: no cooldown, a tag may have several events) | '

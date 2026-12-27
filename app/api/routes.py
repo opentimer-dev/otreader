@@ -206,12 +206,15 @@ async def race_status(svc: Svc) -> dict[str, Any]:
 
 
 @router.post('/race/start', tags=['race'], response_model=S.RaceChangeOut, responses=ERR, summary='Start the race')
-async def race_start(svc: Svc) -> dict[str, Any]:
+async def race_start(
+    svc: Svc,
+    source: Annotated[Literal['api', 'display'], Query(description='What sent it, shown in the race status')] = 'api',
+) -> dict[str, Any]:
     """The race start trigger for start line mode.  Until it arrives, each tag's *last* read is
     reported when the tag leaves, with no cooldown.  From then on, each tag's *first* read is
     reported and its cooldown begins.  Repeating the call changes nothing (``changed: false``) and
     keeps the original time.  Refused (409) in finish line mode."""
-    return await svc.start_race('api')
+    return await svc.start_race(source)
 
 
 @router.post('/race/reset', tags=['race'], response_model=S.RaceChangeOut, summary='Undo the race start')

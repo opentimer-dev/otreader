@@ -1,0 +1,55 @@
+# systemd unit for the OTReader touchscreen display (800x480, e.g. the Raspberry Pi 7" display).
+#
+# A separate program from OTReader: it only uses OTReader's REST API, so a display problem
+# can never disturb timing. See README "Touchscreen display".
+#
+# Install (after otreader.service):
+#   sudo usermod -aG video,input otreader       # framebuffer and touchscreen access
+#   sudo cp deploy/otreader-display.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now otreader-display
+#   journalctl -u otreader-display -f
+
+[Unit]
+Description=OTReader touchscreen display
+Documentation=file:///opt/otreader/README.md
+After=otreader.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=otreader
+Group=otreader
+WorkingDirectory=/opt/otreader
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/otreader/.venv/bin/python -m display --config /opt/otreader/config.yaml
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+
+# --- Sandboxing ---------------------------------------------------------------------
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Devices: the standard pseudo-devices, the framebuffer and the input devices only.
+DevicePolicy=closed
+DeviceAllow=char-fb rw
+DeviceAllow=char-input r
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
