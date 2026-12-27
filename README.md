@@ -178,7 +178,8 @@ cp config.yaml config.local.yaml               # edit reader.host etc.
 .venv/bin/python -m app.main --config config.local.yaml --check-config
 ```
 
-Runtime dependencies: `pyllrp`, `fastapi`, `uvicorn`, `pydantic`, `PyYAML`, `httpx`, `asyncssh`.
+Runtime dependencies: `pyllrp`, `fastapi`, `uvicorn`, `pydantic`, `PyYAML`, `httpx`, `asyncssh`,
+`gpiod` (race start button).
 SQLite comes with Python.
 
 ---
@@ -234,6 +235,10 @@ ERROR: Invalid configuration in config.yaml:
 | `api.cors_origins` | [] | Allowed CORS origins |
 | `api.max_request_bytes` | 65536 | Request body limit |
 | `test_mode.buffer_size` | 5000 | Test-report ring buffer |
+| `start_button.enabled` | true | Watch the race start button on a GPIO pin (§7). Without GPIO hardware OTReader logs that once and runs on |
+| `start_button.gpio` | 27 | BCM GPIO number (GPIO27 is pin 13 of the Raspberry Pi header). The button connects it to ground; the internal pull-up is used |
+| `start_button.chip` | auto | GPIO chip device; auto searches for the line named `GPIO<n>`, which works on every Pi model |
+| `start_button.debounce_ms` | 50 | The pin must stay low this long to count as a press, and high this long before the next press |
 
 ---
 
@@ -295,6 +300,7 @@ data). If `api.api_key` is set, the page asks for the key once and stores it in 
 ```bash
 # 1. User, code, virtual environment
 sudo useradd --system --home-dir /opt/otreader --shell /usr/sbin/nologin otreader
+sudo usermod -aG gpio otreader                     # Raspberry Pi: access to the start button pin
 sudo git clone <this repo> /opt/otreader          # or copy the checkout there
 sudo python3 -m venv /opt/otreader/.venv
 sudo /opt/otreader/.venv/bin/pip install -r /opt/otreader/requirements.txt
@@ -333,7 +339,8 @@ What the unit does:
   finalises open finish-line passes, commits pending events, writes a final snapshot and closes
   the database, within the 45 s stop timeout.
 * **Is sandboxed.** The filesystem is read-only except `/opt/otreader/data`, with no access to
-  home directories, no capabilities and only IP/Unix sockets. Data files are created
+  home directories, no capabilities and only IP/Unix sockets. Of the devices it can open only
+  the standard ones (`/dev/null` etc.) and the GPIO chips (`/dev/gpiochip*`) for the start button. Data files are created
   owner/group-only (`UMask=0027`). `ProtectClock=` is deliberately not used: its system-call
   filter blocks the read-only `adjtimex()` call OTReader uses to check that the host clock is
   synchronised.
@@ -421,7 +428,7 @@ This mode is for dense populations: hundreds of tags in the field at the gun.
   tolerance and sensitivity among bodies and other readers. It never chooses by mode name.
 * `tag_population: 256` gives the reader's Q algorithm a starting hint.
 * **Event:** depends on the **race start trigger**, which is the **Start race** button on the web
-  page or `POST /api/v1/race/start`:
+  page, a physical button on a GPIO pin (below) or `POST /api/v1/race/start`:
 
   | | Before the trigger | After the trigger |
   |---|---|---|
@@ -430,6 +437,15 @@ This mode is for dense populations: hundreds of tags in the field at the gun.
   | Cooldown | None: a tag that comes back is reported again | Starts with the event |
   | `estimation_method` | `last_observation` | `first_observation` |
 
+* **Physical start button.** A push button between GPIO 27 (header pin 13) and ground (e.g. pin
+  14) starts the race when pressed, like the web page's button. OTReader enables the pin's internal
+  pull-up resistor, so no other parts are needed. A press counts once the pin has stayed low for
+  `start_button.debounce_ms` (50 ms), so contact bounce and short spikes on a long cable are
+  ignored, and the race start is recorded that long after the button went down. In finish line
+  mode, or after the race has started, a press is only logged. The race status shows `source:
+  gpio`. A button already held down when OTReader starts counts only after it is released. The
+  pin is read with libgpiod (package `gpiod`), which needs the `otreader` user in the `gpio` group;
+  if the pin cannot be opened, OTReader logs why and tries again every 10 s. Settings: §4.
 * **If the button is never pressed,** nothing is lost. Each tag's **latest** `last_observation` is
   the last time it was at the line, which is its start. Software that receives events should
   therefore let a later start event for a tag replace an earlier one.
@@ -876,6 +892,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_read_log.py` | Raw read log: content, day files, torn lines, disk failure and low space, full stack |
 | `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
+| `test_start_button.py` | GPIO start button with a fake GPIO library: debouncing, spikes, a button held at start, pull-up setup, finding the pin, retries, race start only in start line mode |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
 | `test_integration.py` | Full stack + REST API against the LLRP simulator over TCP: connection, discovery, configuration, start/stop, mode change and its failure, Impinj negotiation, generic reader, reconnection after a network drop, keepalive watchdog, reader unavailable at startup, report processing, callbacks, test-mode isolation, restart recovery, concurrent API requests, rewind/replay/export, uptime and offset clocks, auth and limits |
 | `test_mock_reader.py` | Mock reader YAML validation, start and finish schedules, full runs against OTReader compared with the true times |
@@ -1249,7 +1266,7 @@ milliseconds a minute. So when OTReader starts, it sets the reader's clock from 
 
 ```
 app/
-  main.py, services.py, config.py, clock.py, models.py, logging_setup.py
+  main.py, services.py, config.py, clock.py, models.py, logging_setup.py, start_button.py
   api/        routes.py, schemas.py
   llrp/       transport.py, client.py, capabilities.py, configuration.py, events.py, simulator.py,
               mock_reader.py

@@ -50,7 +50,11 @@ ProtectSystem=strict
 ReadWritePaths=/opt/otreader/data
 ProtectHome=yes
 PrivateTmp=yes
-PrivateDevices=yes
+# Devices: only the standard pseudo-devices, plus the GPIO chips for the race start button
+# (PrivateDevices=yes would hide /dev/gpiochip*). The otreader user must be in the gpio group.
+DevicePolicy=closed
+DeviceAllow=char-gpiochip rw
+SystemCallFilter=~@raw-io
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

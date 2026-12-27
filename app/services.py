@@ -23,6 +23,7 @@ from app.persistence.race_state import RaceState
 from app.persistence.read_log import ReadLog
 from app.persistence.recovery import prepare_database, recover_state
 from app.persistence.repository import Repository
+from app.start_button import StartButton
 from app.timing.cooldown import CooldownTracker
 from app.timing.inventory import Inventory
 from app.timing.live_status import LiveStatus
@@ -67,6 +68,7 @@ class Services:
             config, self._handle_reads, clock=self.clock, persist_state=self._persist_reader_state,
             connection_factory=connection_factory,
         )
+        self.start_button = StartButton(config.start_button, self._on_start_button)
         self.runtime: dict[str, Any] = {}
         self.database_report: dict[str, Any] = {}
         self.recovery_report: dict[str, Any] = {}
@@ -106,6 +108,7 @@ class Services:
         self._last_snapshot_mono = self.clock.monotonic()
         self._snapshot_task = asyncio.create_task(self._snapshot_loop(), name="inventory-snapshot")
         await self.reader.start(restored=self.runtime.get("reader"), resume=resuming)
+        self.start_button.start()
         self.started_at_us = self.clock.now_us()
         self.started = True
         log.info("OTReader started (data directory %s)", self.data_dir.resolve())
@@ -141,6 +144,7 @@ class Services:
 
     async def stop(self) -> None:
         log.info("Shutting down...")
+        await self.start_button.stop()
         await self.reader.shutdown()  # stop tag ingestion first
         await self.engine.stop()  # finalise open passes, drain commits
         await asyncio.to_thread(self.read_log.stop)
@@ -252,6 +256,21 @@ class Services:
         log.info('Race started (%s) at %s', source, iso_us(now))
         await self._persist_race()
         return self.race_status() | {'changed': True}
+
+    def _on_start_button(self) -> None:
+        if self.engine.race_started:
+            log.info('Start button pressed: the race has already started')
+        elif self.reader.mode != OperatingMode.START_LINE:
+            log.warning('Start button pressed in %s mode: ignored (it starts the race only in start_line mode)',
+                        self.reader.mode.value)
+        else:
+            asyncio.get_running_loop().create_task(self._start_race_from_button(), name='start-button-race-start')
+
+    async def _start_race_from_button(self) -> None:
+        try:
+            await self.start_race('gpio')
+        except Exception:
+            log.exception('Starting the race from the start button failed')
 
     async def reset_race(self, reason: str = 'api') -> dict[str, Any]:
         """Undo the race start: back to last-read timing without cooldown."""

@@ -286,6 +286,14 @@ class TestModeConfig(_Strict):
     buffer_size: int = Field(default=5000, ge=10, le=1_000_000)
 
 
+class StartButtonConfig(_Strict):
+    enabled: bool = Field(default=True, description='Watch the race start button (Raspberry Pi GPIO).')
+    gpio: int = Field(default=27, ge=0, le=63, description='BCM GPIO number; the button connects it to ground.')
+    chip: str = Field(default='auto', description='GPIO chip device, e.g. /dev/gpiochip0; auto finds the line GPIO<n>.')
+    debounce_ms: int = Field(default=50, ge=0, le=5000,
+                             description='The pin must stay low this long to count as a press (and high to release).')
+
+
 class AppConfig(_Strict):
     reader: ReaderConfig
     application: ApplicationConfig = Field(default_factory=ApplicationConfig)
@@ -293,6 +301,7 @@ class AppConfig(_Strict):
     callbacks: CallbackConfig = Field(default_factory=CallbackConfig)
     api: APIConfig = Field(default_factory=APIConfig)
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
+    start_button: StartButtonConfig = Field(default_factory=StartButtonConfig)
 
     @property
     def data_path(self) -> Path:
