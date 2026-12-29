@@ -7,7 +7,8 @@ pydantic>=2.7
 PyYAML>=6.0
 httpx>=0.27
 asyncssh>=2.14
-gpiod>=2.1; sys_platform == 'linux'  # race start button (Raspberry Pi GPIO)
+gpiod>=2.1; sys_platform == 'linux'  # mode switch (Raspberry Pi GPIO)
+jeepney>=0.8  # race start button signal over D-Bus
 Pillow>=10.1    # touchscreen display
 numpy>=1.26     # touchscreen display
 

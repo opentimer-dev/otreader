@@ -120,13 +120,14 @@ api:
 test_mode:
   buffer_size: 5000
 
-# Race start button on a Raspberry Pi GPIO pin, wired to ground (internal pull-up).
-# A press starts the race in start_line mode; in finish_line mode it is ignored.
+# Race start button: a separate program watches the button pin and sends a D-Bus signal
+# for each press. A press starts the race in start_line mode; in finish_line mode it is ignored.
 start_button:
   enabled: true
-  gpio: 27                        # BCM GPIO number (GPIO27 is header pin 13)
-  chip: auto                      # auto finds the chip with line GPIO<n>; or e.g. /dev/gpiochip0
-  debounce_ms: 50                 # the pin must stay low this long to count as a press
+  bus: system                     # system, session, or an address like unix:path=/run/x
+  path: /dev/opentimer/ButtonPress
+  interface: dev.opentimer.ButtonPress
+  signal: Pressed
 
 # Operating mode switch on a Raspberry Pi GPIO pin, read once at startup (internal pull-up).
 # Closed to ground (0) = start_line, open (1) = finish_line. Wins over application.mode.

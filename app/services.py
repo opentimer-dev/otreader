@@ -252,7 +252,7 @@ class Services:
         }
 
     async def start_race(self, source: str = 'api') -> dict[str, Any]:
-        """The race start trigger.  Any trigger (API, later a GPIO pin) calls this.
+        """The race start trigger.  Every trigger (web page, API, display, start button) calls this.
 
         Takes effect at once; a second trigger changes nothing."""
         if self.engine.race_started:
@@ -269,13 +269,15 @@ class Services:
         await self._persist_race()
         return self.race_status() | {'changed': True}
 
-    def _on_start_button(self) -> None:
+    def _on_start_button(self, sent_at: str | None = None) -> None:
+        pressed = f'Start button pressed (at {sent_at})' if sent_at else 'Start button pressed'
         if self.engine.race_started:
-            log.info('Start button pressed: the race has already started')
+            log.info('%s: the race has already started', pressed)
         elif self.reader.mode != OperatingMode.START_LINE:
-            log.warning('Start button pressed in %s mode: ignored (it starts the race only in start_line mode)',
-                        self.reader.mode.value)
+            log.warning('%s in %s mode: ignored (it starts the race only in start_line mode)',
+                        pressed, self.reader.mode.value)
         else:
+            log.info(pressed)
             asyncio.get_running_loop().create_task(self._start_race_from_button(), name='start-button-race-start')
 
     async def _start_race_from_button(self) -> None:

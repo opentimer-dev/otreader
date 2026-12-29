@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import mode_switch as ms
-from app.config import ConfigError, ModeSwitchConfig, OperatingMode, load_config
+from app.config import ModeSwitchConfig, OperatingMode
 from app.services import Services
 from conftest import make_config
 
@@ -121,13 +121,46 @@ def test_no_gpiod_package(monkeypatch, caplog):
     assert 'gpiod' in caplog.text
 
 
-def test_pins_must_differ(tmp_path):
-    path = tmp_path / 'c.yaml'
-    path.write_text('reader: {host: 10.0.0.1}\nstart_button: {gpio: 23}\n')
-    with pytest.raises(ConfigError, match='both 23'):
-        load_config(path)
-    path.write_text('reader: {host: 10.0.0.1}\nstart_button: {gpio: 23}\nmode_switch: {enabled: false}\n')
-    load_config(path)
+def test_find_line_by_name(monkeypatch):
+    class Chip:
+        def __init__(self, path):
+            self.path = path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def line_offset_from_id(self, name):
+            if self.path == '/dev/gpiochip4' and name == 'GPIO27':
+                return 27
+            raise OSError(2, 'No such file or directory')
+
+    monkeypatch.setattr(ms.glob, 'glob', lambda pattern: ['/dev/gpiochip4', '/dev/gpiochip0', '/dev/gpiochip10'])
+    gpiod = SimpleNamespace(Chip=Chip)
+    assert ms.find_line(gpiod, 27, 'auto') == ('/dev/gpiochip4', 27)
+    assert ms.find_line(gpiod, 27, '/dev/gpiochip2') == ('/dev/gpiochip2', 27)
+    with pytest.raises(OSError, match=r'no GPIO chip has a line named GPIO5 \(searched /dev/gpiochip0, '):
+        ms.find_line(gpiod, 5, 'auto')
+
+
+def test_find_line_reports_why_a_chip_cannot_be_searched(monkeypatch):
+    def chip(path):
+        raise PermissionError(13, 'Permission denied', path)
+
+    monkeypatch.setattr(ms.glob, 'glob', lambda pattern: ['/dev/gpiochip0'])
+    with pytest.raises(OSError, match='/dev/gpiochip0: Permission denied; the user needs .*group gpio'):
+        ms.find_line(SimpleNamespace(Chip=chip), 27, 'auto')
+
+    def blocked(path):  # systemd DeviceAllow refuses with EPERM
+        raise PermissionError(1, 'Operation not permitted', path)
+
+    with pytest.raises(OSError, match='Operation not permitted; the user needs'):
+        ms.find_line(SimpleNamespace(Chip=blocked), 27, 'auto')
+    monkeypatch.setattr(ms.glob, 'glob', lambda pattern: [])
+    with pytest.raises(OSError, match='no /dev/gpiochip'):
+        ms.find_line(SimpleNamespace(Chip=chip), 27, 'auto')
 
 
 # --------------------------------------------------------------------------- at startup

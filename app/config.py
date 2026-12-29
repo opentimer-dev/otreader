@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator, model_validator
 
 
 class ConfigError(Exception):
@@ -287,11 +287,30 @@ class TestModeConfig(_Strict):
 
 
 class StartButtonConfig(_Strict):
-    enabled: bool = Field(default=True, description='Watch the race start button (Raspberry Pi GPIO).')
-    gpio: int = Field(default=27, ge=0, le=63, description='BCM GPIO number; the button connects it to ground.')
-    chip: str = Field(default='auto', description='GPIO chip device, e.g. /dev/gpiochip0; auto finds the line GPIO<n>.')
-    debounce_ms: int = Field(default=50, ge=0, le=5000,
-                             description='The pin must stay low this long to count as a press (and high to release).')
+    """The race start button, reported by another program as a D-Bus signal (see app/start_button.py)."""
+
+    enabled: bool = Field(default=True, description='Listen for the race start button signal on D-Bus.')
+    bus: str = Field(default='system', description='system, session, or a D-Bus address such as unix:path=/run/x.')
+    path: str = Field(default='/dev/opentimer/ButtonPress', description='Object path of the signal.')
+    interface: str = Field(default='dev.opentimer.ButtonPress', description='Interface of the signal.')
+    signal: str = Field(default='Pressed', description='Signal name (member).')
+    _ignored: list[str] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode='wrap')
+    @classmethod
+    def _drop_gpio_settings(cls, data: Any, handler: Any) -> 'StartButtonConfig':
+        """Settings from when OTReader watched the pin itself: ignored, so an old config still starts."""
+        dropped = []
+        if isinstance(data, dict):
+            dropped = [k for k in ('gpio', 'chip', 'debounce_ms') if k in data]
+            data = {k: v for k, v in data.items() if k not in dropped}
+        model = handler(data)
+        model._ignored = dropped
+        return model
+
+    @property
+    def ignored_settings(self) -> list[str]:
+        return self._ignored
 
 
 class ModeSwitchConfig(_Strict):
@@ -325,12 +344,6 @@ class AppConfig(_Strict):
     start_button: StartButtonConfig = Field(default_factory=StartButtonConfig)
     mode_switch: ModeSwitchConfig = Field(default_factory=ModeSwitchConfig)
     display: DisplayConfig = Field(default_factory=DisplayConfig)
-
-    @model_validator(mode='after')
-    def _distinct_pins(self) -> 'AppConfig':
-        if self.start_button.enabled and self.mode_switch.enabled and self.start_button.gpio == self.mode_switch.gpio:
-            raise ValueError(f'start_button.gpio and mode_switch.gpio are both {self.mode_switch.gpio}')
-        return self
 
     @property
     def data_path(self) -> Path:

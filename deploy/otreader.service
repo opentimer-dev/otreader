@@ -50,8 +50,9 @@ ProtectSystem=strict
 ReadWritePaths=/opt/otreader/data
 ProtectHome=yes
 PrivateTmp=yes
-# Devices: only the standard pseudo-devices, plus the GPIO chips for the race start button
+# Devices: only the standard pseudo-devices, plus the GPIO chips for the mode switch
 # (PrivateDevices=yes would hide /dev/gpiochip*). The otreader user must be in the gpio group.
+# The start button arrives over D-Bus: the system bus socket needs AF_UNIX (allowed below).
 DevicePolicy=closed
 DeviceAllow=char-gpiochip rw
 SystemCallFilter=~@raw-io

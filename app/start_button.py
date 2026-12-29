@@ -1,27 +1,26 @@
-"""Race start button on a GPIO pin (Raspberry Pi).
+"""Race start button, reported over D-Bus.
 
-The button connects the pin to ground, so the pin is requested as an input with
-the internal pull-up resistor: high when released, low when pressed.
+A separate program watches the button on the GPIO pin and sends a D-Bus signal
+on the system bus for each press:
 
-A press counts only after the pin has stayed low for ``debounce_ms``, and the
-next press only after it has stayed high for as long.  Contact bounce and short
-electrical spikes on a long cable are ignored.  The press is reported that long
-after the button went down (50 ms by default).
+    path       /dev/opentimer/ButtonPress
+    interface  dev.opentimer.ButtonPress
+    member     Pressed, with one string argument: the local time of the press
 
-The pin is read with libgpiod (Python package ``gpiod`` 2.x) through the kernel
-GPIO character device, which works on every Raspberry Pi model including the
-Pi 5 and needs no root, only access to ``/dev/gpiochip*`` (group ``gpio``).
-Edge events are read in a thread and debounced on the event loop.  If the pin
-cannot be opened, OTReader runs on without the button and tries again every
-``RETRY_SECONDS``.
+That program owns the pin and debounces it.  OTReader only listens for the
+signal (jeepney, a pure-Python D-Bus library) and starts the race when it
+arrives.  The race start time is when OTReader receives the signal, normally a
+few milliseconds after the press; the press time the signal carries is logged.
+
+If the bus cannot be reached, or the connection drops, OTReader runs on and
+tries again every ``RETRY_SECONDS``, logging each new problem once.  Receiving
+broadcast signals needs no D-Bus policy changes.
 """
 
 from __future__ import annotations
 
 import asyncio
-import glob
 import logging
-import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -30,142 +29,98 @@ from app.config import StartButtonConfig
 log = logging.getLogger(__name__)
 
 RETRY_SECONDS = 10.0
-WAIT_SECONDS = 0.5  # how often the reading thread checks whether to stop
-CONSUMER = 'otreader-start-button'
 
 
-class Debouncer:
-    """Turns raw pin changes into presses.  Runs on the event loop.
-
-    ``pressed`` is the debounced state; ``on_press`` is called when it changes
-    from released to pressed."""
-
-    def __init__(self, loop: asyncio.AbstractEventLoop, debounce_s: float, on_press: Callable[[], Any]) -> None:
-        self._loop = loop
-        self._debounce_s = debounce_s
-        self._on_press = on_press
-        self._raw = False
-        self.pressed = False
-        self._timer: asyncio.TimerHandle | None = None
-
-    def reset(self, pressed: bool) -> None:
-        """Set the state without a press, e.g. a button already held when the pin is opened."""
-        self.cancel()
-        self._raw = self.pressed = pressed
-
-    def update(self, pressed: bool) -> None:
-        self._raw = pressed
-        self.cancel()
-        if pressed != self.pressed:
-            self._timer = self._loop.call_later(self._debounce_s, self._settle)
-
-    def _settle(self) -> None:
-        self._timer = None
-        if self._raw == self.pressed:
-            return
-        self.pressed = self._raw
-        if self.pressed:
-            self._on_press()
-
-    def cancel(self) -> None:
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
-
-
-def find_line(gpiod: Any, pin: int, chip: str) -> tuple[str, int]:
-    """The chip path and line offset of BCM GPIO ``pin``.
-
-    With ``chip`` auto, every chip is searched for the line named GPIO<pin>: the
-    Raspberry Pi names its header lines that way, and the header chip is not
-    gpiochip0 on every model and kernel."""
-    if chip != 'auto':
-        return chip, pin
-    for path in sorted(glob.glob('/dev/gpiochip*')):
-        try:
-            with gpiod.Chip(path) as c:
-                return path, c.line_offset_from_id(f'GPIO{pin}')
-        except (OSError, ValueError):
-            continue
-    raise OSError(f'no GPIO chip has a line named GPIO{pin}')
+def bus_name(bus: str) -> str:
+    """jeepney's name for a configured bus: SYSTEM, SESSION or a D-Bus address."""
+    return bus.upper() if bus in ('system', 'session') else bus
 
 
 class StartButton:
-    """Watches the pin in a thread and calls ``on_press`` on the event loop."""
+    """Listens for the button's D-Bus signal and calls ``on_press(sent_at)`` on the event loop."""
 
-    def __init__(self, config: StartButtonConfig, on_press: Callable[[], Any], gpiod: Any = None) -> None:
+    def __init__(self, config: StartButtonConfig, on_press: Callable[[str | None], Any]) -> None:
         self.config = config
         self._on_press = on_press
-        self._gpiod = gpiod  # injected by tests; imported on start otherwise
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._debouncer: Debouncer | None = None
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self.ready = False  # the pin is open and watched
+        self._task: asyncio.Task[None] | None = None
+        self._conn: Any = None
+        self.ready = False  # subscribed to the signal
         self.error: str | None = None
 
+    @property
+    def signal_name(self) -> str:
+        return f'{self.config.interface}.{self.config.signal}'
+
     def start(self) -> None:
+        if self.config.ignored_settings:
+            log.warning('start_button: %s ignored; the button now arrives over D-Bus (remove from the config)',
+                        ', '.join(self.config.ignored_settings))
         if not self.config.enabled:
             return
-        if self._gpiod is None:
-            try:
-                import gpiod
-            except ImportError:
-                self.error = 'the gpiod package is not installed'
-                log.warning('Start button on GPIO %d not available: %s (pip install gpiod)',
-                            self.config.gpio, self.error)
-                return
-            self._gpiod = gpiod
-        self._loop = asyncio.get_running_loop()
-        self._debouncer = Debouncer(self._loop, self.config.debounce_ms / 1000, self._on_press)
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name='start-button', daemon=True)
-        self._thread.start()
+        try:
+            import jeepney  # noqa: F401
+        except ImportError:
+            self.error = 'the jeepney package is not installed'
+            log.warning('Start button not available: %s (pip install jeepney)', self.error)
+            return
+        self._task = asyncio.get_running_loop().create_task(self._run(), name='start-button')
 
     async def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            await asyncio.to_thread(self._thread.join, WAIT_SECONDS + 2)
-            self._thread = None
-        if self._debouncer is not None:
-            self._debouncer.cancel()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        await self._close()
         self.ready = False
 
-    # ------------------------------------------------------------ reading thread
-
-    def _post(self, fn: Callable[..., Any], *args: Any) -> None:
-        try:
-            self._loop.call_soon_threadsafe(fn, *args)
-        except RuntimeError:  # the loop has closed during shutdown
-            self._stop.set()
-
-    def _run(self) -> None:
-        last_error = None
-        while not self._stop.is_set():
+    async def _close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
             try:
-                self._watch()
-            except Exception as exc:
-                self.ready = False
-                self.error = f'{type(exc).__name__}: {exc}'
-                if self.error != last_error:  # log each new problem once, not every retry
-                    log.error('Start button on GPIO %d not available: %s; retrying every %.0f s',
-                              self.config.gpio, self.error, RETRY_SECONDS)
-                    last_error = self.error
-            self._stop.wait(RETRY_SECONDS)
+                await conn.close()
+            except Exception:
+                pass
 
-    def _watch(self) -> None:
-        gpiod = self._gpiod
-        line, falling = gpiod.line, gpiod.EdgeEvent.Type.FALLING_EDGE
-        path, offset = find_line(gpiod, self.config.gpio, self.config.chip)
-        settings = gpiod.LineSettings(direction=line.Direction.INPUT, bias=line.Bias.PULL_UP,
-                                      edge_detection=line.Edge.BOTH)
-        with gpiod.request_lines(path, consumer=CONSUMER, config={offset: settings}) as request:
-            held = request.get_value(offset) == line.Value.INACTIVE
-            self._post(self._debouncer.reset, held)
-            self.ready, self.error = True, None
-            log.info('Start button ready on GPIO %d (%s line %d, pull-up, debounce %d ms)%s', self.config.gpio,
-                     path, offset, self.config.debounce_ms, '; the button is held down now' if held else '')
-            while not self._stop.is_set():
-                if request.wait_edge_events(WAIT_SECONDS):
-                    for event in request.read_edge_events():
-                        self._post(self._debouncer.update, event.event_type == falling)
+    async def _run(self) -> None:
+        last_error = None
+        while True:
+            try:
+                await self._listen()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.error = f'{type(exc).__name__}: {exc}' if str(exc) else type(exc).__name__
+                if isinstance(exc, EOFError):
+                    self.error = 'the D-Bus connection closed'
+                if self.error != last_error:  # log each new problem once, not every retry
+                    log.error('Start button: cannot listen on the %s D-Bus: %s; retrying every %.0f s',
+                              self.config.bus, self.error, RETRY_SECONDS)
+                    last_error = self.error
+            finally:
+                self.ready = False
+                await self._close()
+            await asyncio.sleep(RETRY_SECONDS)
+
+    async def _listen(self) -> None:
+        from jeepney import MatchRule, message_bus
+        from jeepney.io.asyncio import open_dbus_connection
+        from jeepney.low_level import MessageType
+
+        cfg = self.config
+        rule = MatchRule(type='signal', path=cfg.path, interface=cfg.interface, member=cfg.signal)
+        self._conn = conn = await asyncio.wait_for(open_dbus_connection(bus=bus_name(cfg.bus)), 10)
+        await conn.send(message_bus.AddMatch(rule))
+        while True:
+            msg = await conn.receive()
+            kind = msg.header.message_type
+            if kind == MessageType.error:  # the reply to AddMatch, if the bus refused it
+                raise RuntimeError(f'the bus refused the subscription: {msg.body}')
+            if kind == MessageType.method_return and not self.ready:  # AddMatch accepted
+                self.ready, self.error = True, None
+                log.info('Start button: listening for %s on the %s D-Bus', self.signal_name, cfg.bus)
+            elif rule.matches(msg):
+                sent_at = msg.body[0] if msg.body and isinstance(msg.body[0], str) else None
+                self._on_press(sent_at)
