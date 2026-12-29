@@ -17,6 +17,7 @@ from app.clock import Clock, SystemClock, iso_us
 from app.config import AppConfig, OperatingMode
 from app.llrp.client import ReaderManager, ReaderStateError
 from app.llrp.transport import LLRPConnection
+from app.mode_switch import read_mode_switch
 from app.models import Observation, ReportPurpose, TimingEvent
 from app.persistence.race_state import FILENAME as RACE_STATE_FILENAME
 from app.persistence.race_state import RaceState
@@ -69,6 +70,7 @@ class Services:
             connection_factory=connection_factory,
         )
         self.start_button = StartButton(config.start_button, self._on_start_button)
+        self.mode_switch_reader = read_mode_switch  # replaced by tests
         self.runtime: dict[str, Any] = {}
         self.database_report: dict[str, Any] = {}
         self.recovery_report: dict[str, Any] = {}
@@ -107,11 +109,21 @@ class Services:
         self._last_snapshot_version = self.inventory.version
         self._last_snapshot_mono = self.clock.monotonic()
         self._snapshot_task = asyncio.create_task(self._snapshot_loop(), name="inventory-snapshot")
-        await self.reader.start(restored=self.runtime.get("reader"), resume=resuming)
+        switch_mode = await asyncio.to_thread(self.mode_switch_reader, self.config.mode_switch)
+        await self.reader.start(restored=self.runtime.get("reader"), resume=resuming, mode=switch_mode)
+        await self._apply_mode_switch(switch_mode)
         self.start_button.start()
         self.started_at_us = self.clock.now_us()
         self.started = True
         log.info("OTReader started (data directory %s)", self.data_dir.resolve())
+
+    async def _apply_mode_switch(self, switch_mode: OperatingMode | None) -> None:
+        """A race starts only in start line mode: if the mode switch now selects another mode,
+        the start of an interrupted race is undone, as a mode change from the API would."""
+        if switch_mode not in (None, OperatingMode.START_LINE) and self.engine.race_started:
+            log.warning('Mode switch selects %s mode: undoing the start of the interrupted race', switch_mode.value)
+            self.race_recovered = False
+            await self.reset_race('mode switch')
 
     async def _resume_or_new_race(self) -> bool:
         """Decide from the race state file whether this start continues an interrupted race."""

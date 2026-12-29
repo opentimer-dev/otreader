@@ -128,6 +128,13 @@ start_button:
   chip: auto                      # auto finds the chip with line GPIO<n>; or e.g. /dev/gpiochip0
   debounce_ms: 50                 # the pin must stay low this long to count as a press
 
+# Operating mode switch on a Raspberry Pi GPIO pin, read once at startup (internal pull-up).
+# Closed to ground (0) = start_line, open (1) = finish_line. Wins over application.mode.
+mode_switch:
+  enabled: true
+  gpio: 23                        # BCM GPIO number (GPIO23 is header pin 16)
+  chip: auto                      # auto finds the chip with line GPIO<n>; or e.g. /dev/gpiochip0
+
 # Touchscreen display (800x480), a separate program: python -m display --config config.yaml
 # OTReader itself ignores this section.
 display:

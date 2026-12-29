@@ -15,6 +15,9 @@ application:
   data_directory: ./data/mock
   auto_start_inventory: true
 
+mode_switch:
+  enabled: false                  # the mode must match the mock reader's scenario, whatever the switch says
+
 api:
   host: 127.0.0.1
   port: 2000

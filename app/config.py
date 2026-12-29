@@ -294,6 +294,13 @@ class StartButtonConfig(_Strict):
                              description='The pin must stay low this long to count as a press (and high to release).')
 
 
+class ModeSwitchConfig(_Strict):
+    enabled: bool = Field(default=True, description='Read the operating mode switch (Raspberry Pi GPIO) at startup.')
+    gpio: int = Field(default=23, ge=0, le=63,
+                      description='BCM GPIO number; low (switch to ground) = start_line, high = finish_line.')
+    chip: str = Field(default='auto', description='GPIO chip device, e.g. /dev/gpiochip0; auto finds the line GPIO<n>.')
+
+
 class DisplayConfig(_Strict):
     """The touchscreen display program (python -m display); OTReader itself ignores this section."""
 
@@ -316,7 +323,14 @@ class AppConfig(_Strict):
     api: APIConfig = Field(default_factory=APIConfig)
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     start_button: StartButtonConfig = Field(default_factory=StartButtonConfig)
+    mode_switch: ModeSwitchConfig = Field(default_factory=ModeSwitchConfig)
     display: DisplayConfig = Field(default_factory=DisplayConfig)
+
+    @model_validator(mode='after')
+    def _distinct_pins(self) -> 'AppConfig':
+        if self.start_button.enabled and self.mode_switch.enabled and self.start_button.gpio == self.mode_switch.gpio:
+            raise ValueError(f'start_button.gpio and mode_switch.gpio are both {self.mode_switch.gpio}')
+        return self
 
     @property
     def data_path(self) -> Path:

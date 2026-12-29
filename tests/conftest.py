@@ -22,6 +22,7 @@ def make_config(tmp_path: Path, port: int = 5084, **sections: dict[str, Any]) ->
         "timing": {"finish_estimation_window_seconds": 0.3, "start_last_read_window_seconds": 0.5, "cooldown_seconds": 300},
         "callbacks": {"retry_delay_seconds": 0.01, "retry_max_delay_seconds": 0.05},
         'start_button': {'enabled': False},  # no GPIO in tests; test_start_button.py uses a fake
+        'mode_switch': {'enabled': False},  # no GPIO in tests; test_mode_switch.py uses a fake
     }
     for key, value in sections.items():
         data.setdefault(key, {}).update(value)

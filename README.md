@@ -210,7 +210,7 @@ ERROR: Invalid configuration in config.yaml:
 | `reader.ssh.username` / `password` / `port` / `timeout_seconds` / `legacy_host_keys` | root / impinj / 22 / 10 / true | SSH (RShell) access used to set the reader clock (§16) |
 | `reader.time_sync.enabled` / `tolerance_ms` / `max_attempts` / `processing_estimate_ms` / `require_host_clock_synchronized` | true / 20 / 3 / 60 / true | Set the reader clock at start-up (§16) |
 | `reader.start_line`, `finish_line`, `test` | see §7 | Per-mode inventory profile: `session`, `tag_population`, `impinj_search_mode`, `rf_mode` (`auto`, `reader_default` or an integer), `rf_mode_strategy`, `transmit_power_dbm`, `receive_sensitivity_db`, Impinj report fields |
-| `application.mode` | finish_line | Initial mode. A mode changed through the API is persisted and wins after a restart |
+| `application.mode` | finish_line | Initial mode. A mode changed through the API is persisted and wins after a restart; the mode switch (§7) wins over both |
 | `application.data_directory` | ./data | SQLite database and logs |
 | `application.persistence_interval` | 5 s | Inventory snapshot interval |
 | `application.read_log` | true | Log every tag read to `data/reads` (§10) |
@@ -239,8 +239,11 @@ ERROR: Invalid configuration in config.yaml:
 | `start_button.enabled` | true | Watch the race start button on a GPIO pin (§7). Without GPIO hardware OTReader logs that once and runs on |
 | `start_button.gpio` | 27 | BCM GPIO number (GPIO27 is pin 13 of the Raspberry Pi header). The button connects it to ground; the internal pull-up is used |
 | `start_button.chip` | auto | GPIO chip device; auto searches for the line named `GPIO<n>`, which works on every Pi model |
-| `display.*` | | Touchscreen display program (§18); OTReader ignores this section |
 | `start_button.debounce_ms` | 50 | The pin must stay low this long to count as a press, and high this long before the next press |
+| `mode_switch.enabled` | true | Read the operating mode switch on a GPIO pin at startup (§7). If the pin cannot be read, OTReader logs why and uses the mode it would have used anyway |
+| `mode_switch.gpio` | 23 | BCM GPIO number (GPIO23 is pin 16 of the Raspberry Pi header). Low (switch to ground) = `start_line`, high or not connected = `finish_line`; the internal pull-up is used. Must differ from `start_button.gpio` |
+| `mode_switch.chip` | auto | GPIO chip device; auto searches for the line named `GPIO<n>` |
+| `display.*` | | Touchscreen display program (§18); OTReader ignores this section |
 
 ---
 
@@ -413,6 +416,16 @@ interleaving. An endpoint reports success only after the reader has confirmed th
 Both modes report every read immediately (`ROReportSpec N=1`) with the ROSpecID, antenna,
 PeakRSSI, first/last-seen timestamps, seen count and channel. With Impinj extensions they also
 report high-resolution RSSI (0.01 dB). Finish-line and test modes add RF phase and Doppler.
+
+**Mode switch.** A switch between GPIO 23 (header pin 16) and ground (e.g. pin 14) chooses the
+mode when OTReader starts: closed (0) is **start line**, open (1) is **finish line**. OTReader
+enables the pin's internal pull-up, so with nothing connected it starts in finish line mode. The
+pin is read once, at startup, a few times over about 20 ms with the majority winning. It wins
+over `application.mode` and over a mode saved from the last run. The mode can still be changed
+afterwards from the web page, the display or the API; flipping the switch has no effect until
+the next start. If the switch selects finish line while an interrupted race was resuming (§10),
+the race start is undone, as any mode change does. Without GPIO hardware or the `gpiod` package,
+OTReader logs why and starts in the mode it would have used without the switch. Settings: §4.
 
 ### Start line (`start_line`, ROSpecID 1101)
 
@@ -895,6 +908,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
 | `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, two-tap confirmation, errors, a tap starting the race on a full stack |
+| `test_mode_switch.py` | GPIO mode switch with a fake GPIO library: low/high to mode, pull-up, a spike outvoted, no hardware, pins must differ, the switch winning over the saved mode, an interrupted race undone when the mode changes |
 | `test_start_button.py` | GPIO start button with a fake GPIO library: debouncing, spikes, a button held at start, pull-up setup, finding the pin, retries, race start only in start line mode |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
 | `test_integration.py` | Full stack + REST API against the LLRP simulator over TCP: connection, discovery, configuration, start/stop, mode change and its failure, Impinj negotiation, generic reader, reconnection after a network drop, keepalive watchdog, reader unavailable at startup, report processing, callbacks, test-mode isolation, restart recovery, concurrent API requests, rewind/replay/export, uptime and offset clocks, auth and limits |
@@ -1326,7 +1340,8 @@ sudo systemctl disable --now getty@tty1
 
 ```
 app/
-  main.py, services.py, config.py, clock.py, models.py, logging_setup.py, start_button.py
+  main.py, services.py, config.py, clock.py, models.py, logging_setup.py, start_button.py,
+  mode_switch.py
   api/        routes.py, schemas.py
   llrp/       transport.py, client.py, capabilities.py, configuration.py, events.py, simulator.py,
               mock_reader.py

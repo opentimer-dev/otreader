@@ -179,14 +179,18 @@ class ReaderManager:
 
     # ------------------------------------------------------------------ lifecycle
 
-    async def start(self, restored: dict[str, Any] | None = None, resume: bool = True) -> None:
+    async def start(self, restored: dict[str, Any] | None = None, resume: bool = True,
+                    mode: OperatingMode | None = None) -> None:
         """Start the supervisor.  Never blocks on the reader being reachable.
 
         With *resume*, continue as *restored* says (connected, reading).  Without it only the
-        operating mode is kept, and reading starts if auto_start_inventory is set."""
+        operating mode is kept, and reading starts if auto_start_inventory is set.  A *mode*
+        (from the mode switch) wins over the restored one."""
         if restored:
             if restored.get("mode") in (m.value for m in OperatingMode):
                 self.mode = OperatingMode(restored["mode"])
+        if mode is not None:
+            self.mode = mode
         if restored and resume:
             if "desired_connected" in restored:
                 self.desired_connected = bool(restored["desired_connected"])
