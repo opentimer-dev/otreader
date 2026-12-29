@@ -125,6 +125,17 @@ def fmt_count(v: int | None) -> str:
     return '—' if v is None else f'{v:,}'
 
 
+def fmt_short(v: int) -> str:
+    '''999, 1.2K, 12K, 999K, 1.0M, 15M: short enough for a small tile.'''
+    if v < 1000:
+        return str(v)
+    for div, unit in ((1_000, 'K'), (1_000_000, 'M')):
+        x = v / div
+        s = f'{x:.1f}' if x < 9.95 else f'{x:.0f}'
+        if unit == 'M' or float(s) < 1000:
+            return s + unit
+
+
 # ------------------------------------------------------------------ screens
 
 
@@ -263,8 +274,8 @@ class AntennaScreen(Screen):
         if s.get('peak_rssi') is not None:
             px = mx0 + int((mx1 - mx0) * pct(s['peak_rssi']))
             draw.line((px, my0 - 3, px, my1 + 3), fill=TEXT, width=2)
-        text(draw, (x0 + 14, y1 - 10), f'{s.get("unique_tags", 0):,} tags  ·  {s.get("reads", 0):,} reads',
-             f.get(16), MUTED, 'ls')
+        counts = f'{fmt_short(s.get("unique_tags", 0))} tags · {fmt_short(s.get("reads", 0))} reads'
+        text(draw, (x0 + 14, y1 - 10), counts, fit_font(draw, f, counts, 16, x1 - x0 - 28), MUTED, 'ls')
 
     @staticmethod
     def _histogram(draw, f: Fonts, box: Box, rate: dict | None) -> None:

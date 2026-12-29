@@ -165,6 +165,13 @@ def test_elapsed():
     assert sc.elapsed(None) == '—'
 
 
+def test_fmt_short():
+    assert [sc.fmt_short(v) for v in (0, 999, 1000, 1234, 9949, 9950, 12_345, 999_499, 999_500,
+                                      1_000_000, 1_250_000, 15_000_000, 1_234_567_890)] == [
+        '0', '999', '1.0K', '1.2K', '9.9K', '10K', '12K', '999K', '1.0M',
+        '1.0M', '1.2M', '15M', '1235M']
+
+
 def test_reader_summary():
     assert sc.reader_summary(None)[0] == 'OTReader offline'
     assert sc.reader_summary({'inventorying': True, 'connected': True})[0] == 'Reading'
