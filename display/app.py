@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from display.client import Api, ApiError
+from display.host import HostStatus
 from display.screens import (
     HEIGHT, NAV_Y, SCREENS, WIDTH, draw_message, draw_offline, draw_status_bar, nav_buttons,
 )
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 FRAME_SECONDS = 0.25  # redraw at least this often (the clock, the race timer)
 SLOW_POLL_SECONDS = 5.0  # capabilities and the web page address
 MESSAGE_SECONDS = 4.0
+HOST_POLL_SECONDS = 2.0  # network mode, Wi-Fi and clock sync
 
 
 @dataclass
@@ -43,8 +45,12 @@ class State:
 class DisplayApp:
     def __init__(self, api: Api, output: Any, *, fonts: Fonts | None = None, rotate: int = 0,
                  refresh_seconds: float = 0.5, confirm_seconds: float = 3.0, web_port: int | None = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 host_reader: Callable[[], HostStatus] | None = None) -> None:
         self.api = api
+        self.host_reader = host_reader
+        self.host = HostStatus()
+        self._last_host = -1e9
         self.output = output  # Framebuffer or PngOutput, or None until the framebuffer can be opened
         self.fonts = fonts or Fonts()
         self.rotate = rotate
@@ -82,7 +88,7 @@ class DisplayApp:
             for b in self.buttons:
                 b.draw(draw, self.fonts, armed=self.armed is not None and self.armed[0] == b.key,
                        busy=b.key in self.busy)
-        draw_status_bar(draw, self)
+        draw_status_bar(img, draw, self)
         for b in self.nav:
             b.style = 'selected' if b.meta['screen'] == self.screen.key else 'neutral'
             b.draw(draw, self.fonts)
@@ -196,6 +202,7 @@ class DisplayApp:
     async def poll(self) -> None:
         """Fetch everything the screens show.  OTReader counts as offline when the status fails."""
         s = self.state
+        self._poll_host()
         try:
             s.status = await self.api.get('/reader/status')
             s.error = None
@@ -223,6 +230,17 @@ class DisplayApp:
             if s.status.get('connected'):
                 s.caps = await get('/reader/capabilities') or s.caps
             self.web_url = self._web_url(s.status.get('host'))
+
+    def _poll_host(self) -> None:
+        """The Pi's own status: quick local reads, done even while OTReader is not responding."""
+        mono = time.monotonic()
+        if self.host_reader is None or mono - self._last_host < HOST_POLL_SECONDS:
+            return
+        self._last_host = mono
+        try:
+            self.host = self.host_reader()
+        except Exception:
+            log.exception('Reading the network and clock status failed')
 
     def _web_url(self, reader_host: str | None) -> str | None:
         """The address of the web page as seen from the race network."""

@@ -21,6 +21,7 @@ from app.config import AppConfig, ConfigError, load_config
 from display.app import DisplayApp
 from display.client import Api
 from display.framebuffer import Framebuffer, PngOutput
+from display.host import host_reader
 from display.screens import HEIGHT, WIDTH
 from display.touch import TouchInput
 from display.ui import BG, Fonts
@@ -63,7 +64,8 @@ async def run(config: AppConfig, png: str | None, touch: bool) -> None:
     api = Api(api_url(config), config.api.api_key)
     web_port = None if config.api.host in ('127.0.0.1', '::1', 'localhost') else config.api.port
     app = DisplayApp(api, output, fonts=Fonts(cfg.font, cfg.font_bold), rotate=cfg.rotate,
-                     refresh_seconds=cfg.refresh_seconds, confirm_seconds=cfg.confirm_seconds, web_port=web_port)
+                     refresh_seconds=cfg.refresh_seconds, confirm_seconds=cfg.confirm_seconds, web_port=web_port,
+                     host_reader=host_reader(cfg.network_mode_file, cfg.wifi_interface))
     log.info('Display started: OTReader at %s, output %s', api.base_url, png or cfg.framebuffer)
     tasks = [asyncio.create_task(app.run())]
     if not png:

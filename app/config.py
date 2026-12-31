@@ -332,6 +332,10 @@ class DisplayConfig(_Strict):
                                    description='Time to tap a second time to confirm, e.g. START RACE.')
     font: str | None = Field(default=None, description='TrueType font file; null = DejaVu Sans.')
     font_bold: str | None = Field(default=None, description='Bold TrueType font file; null = DejaVu Sans Bold.')
+    network_mode_file: str | None = Field(
+        default='/var/run/network-mode',
+        description='File holding standalone or network, written by another program; null = not shown.')
+    wifi_interface: str = Field(default='wlan0', description='Wi-Fi interface shown in standalone mode.')
 
 
 class AppConfig(_Strict):

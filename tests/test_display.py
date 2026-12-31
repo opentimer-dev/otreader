@@ -17,10 +17,12 @@ from PIL import Image
 from app.main import create_app
 from app.services import Services
 from conftest import make_config, wait_for
+from display import icons
 from display import screens as sc
 from display.app import DisplayApp
 from display.client import Api, ApiError
 from display.framebuffer import Framebuffer, ScreenInfo, pack_pixels
+from display.host import HostStatus, Wifi, host_reader, read_network_mode, read_wifi
 from display.touch import (
     ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_TOUCH, EV_ABS, EV_KEY,
     EV_SYN, SYN_REPORT, Axis, TapDecoder, find_touch_device,
@@ -317,6 +319,86 @@ async def test_offline():
         assert app.state.status is None and 'not reachable' in app.state.error
         app.render()
         assert app.buttons == []
+    finally:
+        await api.close()
+
+
+# ------------------------------------------------------------------ status bar: the Pi itself
+
+
+def test_network_mode_file(tmp_path):
+    path = tmp_path / 'network-mode'
+    assert read_network_mode(str(path)) is None  # not written yet
+    for content, want in (('standalone\n', 'standalone'), ('  NETWORK ', 'network'), ('', None), ('other', None)):
+        path.write_text(content)
+        assert read_network_mode(str(path)) == want
+    assert read_network_mode(None) is None
+
+
+def test_wifi(tmp_path):
+    sys_net, proc = tmp_path / 'net', tmp_path / 'wireless'
+    assert read_wifi('wlan0', str(sys_net), str(proc)) is None  # no such interface
+    (sys_net / 'wlan0').mkdir(parents=True)
+    (sys_net / 'wlan0' / 'operstate').write_text('down\n')
+    assert read_wifi('wlan0', str(sys_net), str(proc)) == Wifi(False)
+    (sys_net / 'wlan0' / 'operstate').write_text('up\n')
+    assert read_wifi('wlan0', str(sys_net), str(proc)) == Wifi(True, None)  # level unknown
+    proc.write_text('Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n'
+                    ' face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n'
+                    'wlan0: 0000   44.  -66.  -256        0      0      0      0     17        0\n')
+    assert read_wifi('wlan0', str(sys_net), str(proc)) == Wifi(True, -66)
+
+
+def test_wifi_bars():
+    assert [Wifi(True, dbm).bars for dbm in (-45, -60, -61, -70, -71, -90, None)] == [3, 3, 2, 2, 1, 1, 3]
+    assert Wifi(False).bars == 0
+
+
+def test_host_reader(tmp_path):
+    (tmp_path / 'mode').write_text('standalone')
+    read = host_reader(str(tmp_path / 'mode'), 'no-such-interface0', clock_synced=lambda: True)
+    assert read() == HostStatus('standalone', None, True)
+
+
+def test_icons_show_each_state():
+    """Every state draws a different icon, so they can be told apart."""
+    groups = [
+        [icons.flag('start'), icons.flag('finish')],
+        [icons.network('standalone'), icons.network('network'), icons.network(None)],
+        [icons.wifi(b, True) for b in (1, 2, 3)] + [icons.wifi(0, False)],
+        [icons.clock(True), icons.clock(False), icons.clock(None)],
+    ]
+    for group in groups:
+        data = [im.tobytes() for im in group]
+        assert len(set(data)) == len(data)
+        assert all(im.size == (28, 28) and im.mode == 'RGBA' for im in group)
+
+
+def status_bar_pixels(app: DisplayApp) -> bytes:
+    return app.render().crop((300, 0, 680, 48)).tobytes()
+
+
+async def test_status_bar_shows_the_host():
+    async with fake_app(dict(START_STATUS)) as (app, _):
+        frames = set()
+        for host in (HostStatus(), HostStatus('network', None, True), HostStatus('standalone', Wifi(True, -50), True),
+                     HostStatus('standalone', Wifi(False), True), HostStatus('standalone', Wifi(True, -50), False)):
+            app.host = host
+            frames.add(status_bar_pixels(app))
+        assert len(frames) == 5
+        app.host = HostStatus('network', Wifi(False), True)  # Wi-Fi is shown only in standalone mode
+        network_without_wifi = status_bar_pixels(app)
+        app.host = HostStatus('network', Wifi(True, -50), True)
+        assert status_bar_pixels(app) == network_without_wifi
+
+
+async def test_host_is_read_while_otreader_is_offline():
+    api = Api('http://127.0.0.1:1', timeout=0.5)
+    app = DisplayApp(api, None, host_reader=lambda: HostStatus('network', None, False))
+    try:
+        await app.poll()
+        assert app.state.status is None and app.host == HostStatus('network', None, False)
+        app.render()
     finally:
         await api.close()
 

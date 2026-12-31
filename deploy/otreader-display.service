@@ -40,7 +40,6 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
@@ -49,6 +48,8 @@ LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+# Deliberately NOT set: ProtectClock=yes. Its syscall filter blocks the read-only adjtimex()
+# call the status bar uses to show whether NTP has synchronised the clock.
 UMask=0027
 
 [Install]

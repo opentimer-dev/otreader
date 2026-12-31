@@ -10,7 +10,9 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
+
+from display import icons
 
 from display.ui import (
     ACCENT, BAD, BAR, BG, CARD, CARD2, GOOD, LINE, MUTED, TEXT, TRACK_ON, WARN, Box, Button, Fonts, center_text,
@@ -367,21 +369,53 @@ class ReaderScreen(Screen):
 SCREENS: list[Screen] = [RaceScreen(), AntennaScreen(), ReaderScreen()]
 
 
-def draw_status_bar(draw: ImageDraw.ImageDraw, app: DisplayApp) -> None:
+ICON = 28
+ICON_GAP = 12
+
+
+def draw_status_bar(img: Image.Image, draw: ImageDraw.ImageDraw, app: DisplayApp) -> None:
+    """Left: the reader.  Right, towards the time: start or finish line, network mode, Wi-Fi (standalone
+    only) and NTP clock sync."""
     f = app.fonts
+    mid = STATUS_H // 2
     draw.rectangle((0, 0, WIDTH, STATUS_H - 1), fill=CARD)
     draw.line((0, STATUS_H - 1, WIDTH, STATUS_H - 1), fill=LINE)
-    summary, color = reader_summary(app.state.status)
-    dot(draw, (22, STATUS_H // 2), 9, color)
-    text(draw, (40, STATUS_H // 2), summary, f.get(22, True), TEXT, 'lm')
+
+    def icon(image: Image.Image, x: float) -> None:
+        img.paste(image, (round(x), mid - image.height // 2), image)
+
+    clock_font = f.get(24, True)
+    x = WIDTH - 14
+    text(draw, (x, mid), time.strftime('%H:%M:%S', time.localtime(app.now())), clock_font, TEXT, 'rm')
+    x -= text_size(draw, '00:00:00', clock_font)[0] + 16
+    host = app.host
+    x -= ICON
+    icon(icons.clock(host.clock_synced), x)
+    if host.network_mode == 'standalone':
+        x -= ICON + ICON_GAP
+        icon(icons.wifi(host.wifi.bars if host.wifi else 0, bool(host.wifi and host.wifi.connected)), x)
+    x -= ICON + ICON_GAP
+    icon(icons.network(host.network_mode), x)
+
     st = app.state.status
-    if st:
-        profile = {'start_line': 'START LINE', 'finish_line': 'FINISH LINE'}.get(st.get('mode'), '')
-        if (st.get('race') or {}).get('started') and st.get('mode') == 'start_line':
-            profile += '  ·  STARTED'
-        text(draw, (WIDTH / 2 + 60, STATUS_H // 2), profile, f.get(20, True), ACCENT, 'mm')
-    text(draw, (WIDTH - 16, STATUS_H // 2), time.strftime('%H:%M:%S', time.localtime(app.now())), f.get(24, True),
-         TEXT, 'rm')
+    if st and st.get('mode') in ('start_line', 'finish_line'):
+        x -= 14
+        draw.line((x, 12, x, STATUS_H - 12), fill=LINE, width=2)
+        x -= 14
+        start = st['mode'] == 'start_line'
+        if start and (st.get('race') or {}).get('started'):
+            label_font = f.get(16, True)
+            text(draw, (x, mid), 'STARTED', label_font, GOOD, 'rm')
+            x -= text_size(draw, 'STARTED', label_font)[0] + 10
+        label_font = f.get(20, True)
+        label = 'START' if start else 'FINISH'
+        text(draw, (x, mid), label, label_font, TEXT, 'rm')
+        x -= text_size(draw, label, label_font)[0] + 8 + ICON
+        icon(icons.flag('start' if start else 'finish'), x)
+
+    summary, color = reader_summary(st)
+    dot(draw, (22, mid), 9, color)
+    text(draw, (40, mid), summary, fit_font(draw, f, summary, 22, int(x - 56), bold=True), TEXT, 'lm')
 
 
 def nav_buttons() -> list[Button]:

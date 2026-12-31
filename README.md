@@ -910,7 +910,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_read_log.py` | Raw read log: content, day files, torn lines, disk failure and low space, full stack |
 | `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
-| `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, two-tap confirmation, errors, a tap starting the race on a full stack |
+| `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, status bar icons (network mode file, Wi-Fi from /sys and /proc, clock sync),  two-tap confirmation, errors, a tap starting the race on a full stack |
 | `test_mode_switch.py` | GPIO mode switch with a fake GPIO library: low/high to mode, pull-up, a spike outvoted, no hardware, finding the pin and why it cannot be found, the switch winning over the saved mode, an interrupted race undone when the mode changes |
 | `test_start_button.py` | Start button over D-Bus, with a private dbus-daemon: the signal starts the race (only in start line mode), other signals ignored, waiting for the bus and reconnecting, old GPIO settings ignored |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
@@ -1295,9 +1295,24 @@ program fails, timing carries on, and if OTReader is down, the display says so a
 .venv/bin/python -m display --config config.yaml --png /tmp/display.png   # no display: PNG frames
 ```
 
-**Screens.** A status bar at the top shows the reader state (green: reading; amber: connected
-but not reading, connecting or antenna test; red: not connected or OTReader offline), the
-profile, whether the race has started, and the time. The bar at the bottom switches screens:
+**Status bar.** At the top, from left to right:
+
+* the reader state (green: reading; amber: connected but not reading, connecting or antenna
+  test; red: not connected or OTReader offline);
+* the profile: a green flag and START for the start line (with STARTED once the race has
+  started), a checkered flag and FINISH for the finish line;
+* the network mode: one computer for **standalone**, three linked boxes for **network**, a grey
+  box when unknown. Another program writes `standalone` or `network` to
+  `display.network_mode_file` (`/var/run/network-mode`); the display only reads it;
+* in standalone mode only, **Wi-Fi**: up to three arcs for the signal of `display.wifi_interface`
+  (`wlan0`; 3 from -60 dBm, 2 from -70 dBm, else 1), struck through in red when not connected;
+* the **clock**: a green tick once NTP has synchronised the Pi's clock, an amber "!" while it has
+  not (the same kernel status as `timedatectl`), grey when it cannot be told;
+* the time.
+
+The network mode, Wi-Fi and clock are read from the Pi every 2 s, even while OTReader is down.
+
+**Screens.** The bar at the bottom switches screens:
 
 * **Race.** Start line, before the start: a big **START RACE** button with the tags seen and the
   tags and reads per second. After the start: the start time, what started it (touchscreen, start
@@ -1318,7 +1333,8 @@ only on a second tap within `display.confirm_seconds` (3 s). A tap anywhere else
 the API port and key come from its `api` section. `touch_device: auto` picks the first
 touchscreen in `/proc/bus/input/devices`; multi-touch panels and single-touch USB panels both
 work, scaled to the screen. `rotate: 180` turns the picture and the taps for a display mounted
-upside down. The framebuffer's own size and pixel format are used (16 or 32 bit); a picture for a
+upside down. `network_mode_file` and `wifi_interface` feed the status bar (above);
+`network_mode_file: null` shows the mode as unknown. The framebuffer's own size and pixel format are used (16 or 32 bit); a picture for a
 screen of another size is scaled to fit. Fonts are DejaVu Sans, installed on Raspberry Pi OS.
 
 **Running as a service** (after OTReader's own service, §5):
@@ -1352,7 +1368,8 @@ app/
               rebuild_start.py, live_status.py
   persistence/ repository.py, recovery.py, read_log.py, race_state.py
   callbacks/  dispatcher.py, url_validation.py
-display/      touchscreen display program: app.py, screens.py, ui.py, framebuffer.py, touch.py, client.py
+display/      touchscreen display program: app.py, screens.py, ui.py, icons.py, host.py, framebuffer.py,
+              touch.py, client.py
 tests/        unit + integration (simulator), hardware/ (opt-in)
 deploy/       otreader.service, otreader-display.service, logrotate.conf
 config.yaml, requirements.txt, pyproject.toml
