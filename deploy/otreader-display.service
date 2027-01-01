@@ -13,7 +13,7 @@
 [Unit]
 Description=OTReader touchscreen display
 Documentation=file:///opt/otreader/README.md
-After=otreader.service
+# Deliberately not After=otreader.service: it shows how far the start-up is meanwhile.
 StartLimitIntervalSec=0
 
 [Service]

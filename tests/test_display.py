@@ -222,6 +222,7 @@ async def fake_app(status: dict):
     server = FakeServer(status)
     api = Api('http://otreader', transport=httpx.MockTransport(server))
     app = DisplayApp(api, None, confirm_seconds=0.3)
+    app.select('race')
     await app.poll()
     try:
         yield app, server
@@ -275,7 +276,7 @@ async def test_tap_elsewhere_cancels():
 async def test_navigation_and_api_error_is_shown():
     async with fake_app(dict(START_STATUS)) as (app, server):
         app.render()
-        app.tap(500, 440)
+        app.tap(700, 440)
         assert app.screen.key == 'reader'
         app.render()
         app.tap(700, 124)  # Finish profile: armed because the reader is reading
@@ -314,6 +315,7 @@ async def test_every_screen_draws():
 async def test_offline():
     api = Api('http://127.0.0.1:1', timeout=0.5)
     app = DisplayApp(api, None)
+    app.select('race')
     try:
         await app.poll()
         assert app.state.status is None and 'not reachable' in app.state.error
@@ -333,6 +335,15 @@ def test_network_mode_file(tmp_path):
         path.write_text(content)
         assert read_network_mode(str(path)) == want
     assert read_network_mode(None) is None
+
+
+def test_network_mode_directory(tmp_path):
+    assert read_network_mode(str(tmp_path)) is None
+    (tmp_path / 'networked').touch()
+    assert read_network_mode(str(tmp_path)) == 'network'
+    (tmp_path / 'networked').unlink()
+    (tmp_path / 'standalone').touch()
+    assert read_network_mode(str(tmp_path)) == 'standalone'
 
 
 def test_wifi(tmp_path):
@@ -433,6 +444,7 @@ async def test_touch_starts_the_race_on_otreader(tmp_path, sim):
     await svc.start()
     api = Api('http://test', transport=httpx.ASGITransport(app=create_app(config, svc)))
     app = DisplayApp(api, None)
+    app.select('race')
     try:
         await wait_for(lambda: svc.reader.connected, timeout=10)
         await app.poll()

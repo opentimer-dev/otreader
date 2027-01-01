@@ -31,6 +31,8 @@ SLOW_POLL_SECONDS = 5.0  # capabilities and the web page address
 MESSAGE_SECONDS = 4.0
 HOST_POLL_SECONDS = 2.0  # network mode, Wi-Fi and clock sync
 SYSTEM_POLL_SECONDS = 5.0  # the System screen's details, while it is shown
+SYSTEM_PENDING_SECONDS = 1.0  # the same, until Wi-Fi and NTP are up
+STARTUP_SECONDS = 60.0  # OTReader not answering is normal for this long after the display starts
 
 
 @dataclass
@@ -79,6 +81,13 @@ class DisplayApp:
         self._poll_now = asyncio.Event()
         self._last_slow = -1e9
         self._tasks: set[asyncio.Task] = set()
+        self._created = time.monotonic()
+        self._reached = False  # OTReader has answered
+
+    @property
+    def booting(self) -> bool:
+        """OTReader has not answered yet, but may just be starting."""
+        return not self._reached and time.monotonic() - self._created < STARTUP_SECONDS
 
     # ------------------------------------------------------------ drawing
 
@@ -224,6 +233,7 @@ class DisplayApp:
         try:
             s.status = await self.api.get('/reader/status')
             s.error = None
+            self._reached = True
         except ApiError as exc:
             if s.status is not None:
                 log.warning('OTReader not responding: %s', exc)
@@ -264,11 +274,15 @@ class DisplayApp:
         """The System screen's details: read in the background, and only while that screen is shown."""
         mono = time.monotonic()
         if (self.system_reader is None or self.screen.key != 'system' or self._reading_system
-                or mono - self._last_system < SYSTEM_POLL_SECONDS):
+                or mono - self._last_system < (SYSTEM_PENDING_SECONDS if self._system_pending() else SYSTEM_POLL_SECONDS)):
             return
         self._last_system = mono
         self._reading_system = True
         self._spawn(self._read_system())
+
+    def _system_pending(self) -> bool:
+        i = self.system
+        return i is None or i.ntp_time is None or not (i.wifi and i.wifi.connected)
 
     async def _read_system(self) -> None:
         try:

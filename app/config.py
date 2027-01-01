@@ -209,6 +209,11 @@ class ApplicationConfig(_Strict):
         description='Restarting within this time of the last activity resumes the race; later, a new race is assumed. '
         '0 = always a new race.',
     )
+    clock_wait_seconds: float = Field(
+        default=60.0, ge=0, le=3600,
+        description='At start-up, wait up to this long for NTP/GPS to set the host clock before recovering the race '
+        'and connecting to the reader. The API is up meanwhile. 0 = do not wait.',
+    )
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -333,8 +338,9 @@ class DisplayConfig(_Strict):
     font: str | None = Field(default=None, description='TrueType font file; null = DejaVu Sans.')
     font_bold: str | None = Field(default=None, description='Bold TrueType font file; null = DejaVu Sans Bold.')
     network_mode_file: str | None = Field(
-        default='/var/run/network-mode',
-        description='File holding standalone or network, written by another program; null = not shown.')
+        default='/run/boot-mode',
+        description='Directory in which another program creates a file named standalone or networked, or a file '
+        'holding that word; null = not shown.')
     wifi_interface: str = Field(default='wlan0', description='Wi-Fi interface shown in standalone mode.')
 
 

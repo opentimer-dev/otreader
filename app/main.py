@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
+import signal
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -82,16 +84,53 @@ class BodySizeLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
+class StartupGateMiddleware:
+    """While OTReader is still starting in the background (waiting for the host clock), answers every
+    API request except the reader status with 503: nothing behind them is ready yet."""
+
+    def __init__(self, app: Any, services: Services) -> None:
+        self.app = app
+        self.services = services
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        svc = self.services
+        if (scope['type'] == 'http' and svc.background_start and not svc.started
+                and scope['path'].startswith('/api/') and scope['path'] != '/api/v1/reader/status'):
+            what = 'waiting for the clock to be set' if svc.waiting_for_clock else 'starting'
+            await _error(503, 'starting', f'OTReader is {what}')(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _exit_if_failed(task: asyncio.Task) -> None:
+    """A failed start must end the process, so that systemd starts it again."""
+    if not task.cancelled() and task.exception() is not None:
+        log.critical('Start-up failed', exc_info=task.exception())
+        signal.raise_signal(signal.SIGTERM)
+
+
 def create_app(config: AppConfig, services: Services | None = None) -> FastAPI:
     svc = services or Services(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await svc.start()
+        if not svc.needs_clock_wait():
+            await svc.start()
+            try:
+                yield
+            finally:
+                await svc.stop()
+            return
+        task = svc.start_in_background()
+        task.add_done_callback(_exit_if_failed)
         try:
             yield
         finally:
-            await svc.stop()
+            if svc.waiting_for_clock:
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if svc.started:
+                await svc.stop()
 
     app = FastAPI(
         title="OTReader - LLRP Race Timing Middleware",
@@ -138,6 +177,7 @@ def create_app(config: AppConfig, services: Services | None = None) -> FastAPI:
         log.exception("Unhandled API error")
         return _error(500, "internal_error", "internal server error")
 
+    app.add_middleware(StartupGateMiddleware, services=svc)
     if config.api.cors_origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=config.api.cors_origins, allow_methods=["*"], allow_headers=["*"]

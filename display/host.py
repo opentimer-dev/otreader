@@ -36,13 +36,20 @@ class HostStatus:
 
 
 def read_network_mode(path: str | None) -> str | None:
-    """The mode another program writes to ``path``: standalone or network (any case, any whitespace)."""
+    """The mode another program leaves at ``path``: a directory in which it creates a file named
+    standalone or networked (/run/boot-mode), or a file holding the word (any case, any whitespace)."""
     if not path:
         return None
+    if Path(path).is_dir():
+        if Path(path, 'standalone').exists():
+            return 'standalone'
+        return 'network' if Path(path, 'networked').exists() else None
     try:
         word = Path(path).read_text(errors='replace').strip().lower()
     except OSError:
         return None
+    if word == 'networked':
+        return 'network'
     return word if word in NETWORK_MODES else None
 
 

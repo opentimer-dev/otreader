@@ -19,7 +19,8 @@ Documentation=file:///opt/otreader/README.md
 # Not network-online.target: on a Pi cabled straight to the reader that target can hold
 # boot for minutes while the link has no carrier. OTReader waits for /var/run/reader and
 # retries the reader connection itself.
-After=network.target time-sync.target
+# The clock is waited for in the application, so the API and display are up meanwhile.
+After=network.target
 # Never stop restarting an unattended race-day service.
 StartLimitIntervalSec=0
 
@@ -30,12 +31,7 @@ Group=otreader
 WorkingDirectory=/opt/otreader
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
-# The reader clock is set from this host's clock once at start-up, and only if the host
-# clock is synchronised. Give NTP/GPS up to 60 s after boot to sync; then start anyway
-# (timing must not depend on a time source being available). Always exits 0.
-ExecStartPre=/opt/otreader/.venv/bin/python -m app.clockwait --timeout 60
 ExecStart=/opt/otreader/.venv/bin/python -m app.main --config /opt/otreader/config.yaml
-TimeoutStartSec=120
 
 Restart=always
 RestartSec=5

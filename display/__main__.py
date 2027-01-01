@@ -29,7 +29,7 @@ from display.ui import BG, Fonts
 
 log = logging.getLogger('display')
 
-RETRY_SECONDS = 5.0
+RETRY_SECONDS = 1.0  # the display starts early in the boot, possibly before the framebuffer is there
 
 
 def api_url(config: AppConfig) -> str:

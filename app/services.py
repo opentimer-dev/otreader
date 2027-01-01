@@ -13,7 +13,7 @@ from typing import Any
 
 from app.callbacks.dispatcher import CallbackDispatcher
 from app.callbacks.url_validation import CallbackURLError, redact_url
-from app.clock import Clock, SystemClock, iso_us
+from app.clock import Clock, SystemClock, host_clock_status, iso_us
 from app.config import AppConfig, OperatingMode
 from app.llrp.client import ReaderManager, ReaderStateError
 from app.llrp.transport import LLRPConnection
@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 DB_FILENAME = "otreader.db"
 RUNTIME_KEY = "runtime_state"
+CLOCK_CHECK_SECONDS = 0.5
 SNAPSHOT_MAX_AGE_S = 60.0  # write an unchanged snapshot at least this often
 
 
@@ -76,12 +77,51 @@ class Services:
         self.recovery_report: dict[str, Any] = {}
         self.started_at_us: int | None = None
         self.started = False
+        self.host_clock_status = host_clock_status  # replaced by tests
+        self.background_start = False  # the API is up before start() has run
+        self.waiting_for_clock = False
         self._snapshot_task: asyncio.Task[None] | None = None
         self._last_snapshot_version = -1
         self._last_snapshot_mono = 0.0
         self.snapshot_error: str | None = None
 
     # ---------------------------------------------------------------- lifecycle
+
+    def needs_clock_wait(self) -> bool:
+        """Whether the host clock is known to be wrong still, as on a Raspberry Pi just after boot."""
+        return self.config.application.clock_wait_seconds > 0 and self._clock_unsynchronised()
+
+    def _clock_unsynchronised(self) -> bool:
+        return self.host_clock_status()['synchronized'] is False  # None: cannot tell, so never wait
+
+    def start_in_background(self) -> asyncio.Task[None]:
+        """Start once the host clock is right, so the API and the display are up meanwhile.
+
+        Recovery compares the clock with the last activity: with the stale time a Raspberry Pi boots
+        with, every start would look like an interrupted race.  The reader clock is set from it too."""
+        self.background_start = self.waiting_for_clock = True
+        return asyncio.create_task(self._start_when_clock_ready(), name='start-up')
+
+    async def _start_when_clock_ready(self) -> None:
+        limit = self.config.application.clock_wait_seconds
+        begin = self.clock.monotonic()
+        log.info('Waiting up to %.0f s for the host clock to be synchronised', limit)
+        while (unsynchronised := self._clock_unsynchronised()) and self.clock.monotonic() - begin < limit:
+            await asyncio.sleep(CLOCK_CHECK_SECONDS)
+        waited = self.clock.monotonic() - begin
+        if unsynchronised:
+            log.warning('Host clock still not synchronised after %.0f s: starting anyway. The reader clock will not be '
+                        'set; use "Set reader clock" once the host has a time source', waited)
+        else:
+            log.info('Host clock synchronised after %.0f s', waited)
+        self.waiting_for_clock = False
+        await self.start()
+
+    @property
+    def startup(self) -> str:
+        if self.started:
+            return 'ready'
+        return 'waiting_for_clock' if self.waiting_for_clock else 'starting'
 
     async def start(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

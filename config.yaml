@@ -147,5 +147,5 @@ display:
   confirm_seconds: 3.0            # time to tap a second time, e.g. on START RACE
   font: null                      # null = DejaVu Sans (installed on Raspberry Pi OS)
   font_bold: null
-  network_mode_file: /var/run/network-mode   # standalone or network, written by another program
+  network_mode_file: /run/boot-mode   # directory with a file named standalone or networked (or a file holding the word)
   wifi_interface: wlan0           # its Wi-Fi is shown in standalone mode

@@ -126,8 +126,9 @@ async def system_config(svc: Svc) -> dict[str, Any]:
 @router.get("/reader/status", tags=["reader"], response_model=S.ReaderStatusOut, summary="Reader connection status")
 async def reader_status(svc: Svc) -> dict[str, Any]:
     """Connection state (including transitional states), reader identity, mode, inventory state,
-    last connection time, last error, reconnect progress, clock offset and counters."""
-    return svc.reader.status() | {'race': svc.race_status()}
+    last connection time, last error, reconnect progress, clock offset and counters.  ``startup`` is
+    *ready*, or *waiting_for_clock* / *starting* just after boot, when every other request gets 503."""
+    return svc.reader.status() | {'race': svc.race_status(), 'startup': svc.startup}
 
 
 @router.get("/reader/capabilities", tags=["reader"], summary="Discovered reader capabilities")

@@ -1,6 +1,7 @@
 """Wait (bounded) for this host's clock to be NTP/GPS-synchronised.
 
-Used by the systemd unit before starting OTReader, because the reader clock is set
+OTReader now waits itself (``application.clock_wait_seconds``), with its API up meanwhile.  This
+remains for systemd units installed earlier, which run it before starting OTReader, because the reader clock is set
 from the host clock once at start-up and is skipped if the host is unsynchronised.
 On a Raspberry Pi that boots at the race site, NTP typically syncs some seconds after
 boot.  Waiting a bounded time (never forever: without a time source timing must still

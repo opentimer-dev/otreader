@@ -60,10 +60,17 @@ def elapsed(iso: str | None, now: float | None = None) -> str:
     return f'{secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}'
 
 
-def reader_summary(st: dict[str, Any] | None) -> tuple[str, tuple[int, int, int]]:
+def starting(st: dict[str, Any] | None) -> bool:
+    """OTReader answers but is not ready: its mode, race and reader are not known yet."""
+    return st is not None and st.get('startup', 'ready') != 'ready'
+
+
+def reader_summary(st: dict[str, Any] | None, booting: bool = False) -> tuple[str, tuple[int, int, int]]:
     """A few words on the reader's state, and its colour."""
     if st is None:
-        return 'OTReader offline', BAD
+        return ('OTReader starting…', WARN) if booting else ('OTReader offline', BAD)
+    if starting(st):
+        return ('Waiting for the clock', WARN) if st['startup'] == 'waiting_for_clock' else ('OTReader starting…', WARN)
     if st.get('test_mode_active'):
         return 'Antenna test', WARN
     if st.get('inventorying'):
@@ -155,7 +162,7 @@ def ntp_summary(ntp_time: float | None, synced: bool | None, now: float) -> tupl
         return f'NTP update {fmt_age(age)}', GOOD if age <= NTP_RECENT_SECONDS else WARN
     if synced:  # the kernel says so, but not when (no chrony)
         return 'Synchronised by NTP', GOOD
-    return ('NTP status unknown', MUTED) if synced is None else ('Not updated by NTP', WARN)
+    return ('NTP status unknown', MUTED) if synced is None else ('Waiting for NTP…', WARN)
 
 
 def antenna_count(caps: dict[str, Any] | None) -> str:
@@ -190,7 +197,7 @@ class RaceScreen(Screen):
 
     def buttons(self, app: DisplayApp) -> list[Button]:
         st = app.state.status
-        if st is None or st.get('mode') != 'start_line':
+        if st is None or starting(st) or st.get('mode') != 'start_line':
             return []
         if not (st.get('race') or {}).get('started'):
             return [Button('race-start', (40, 112, 760, 248), 'START RACE', app.start_race, style='primary',
@@ -200,6 +207,10 @@ class RaceScreen(Screen):
 
     def draw(self, draw: ImageDraw.ImageDraw, app: DisplayApp) -> None:
         st = app.state.status or {}
+        if starting(st):
+            message, color = reader_summary(st)
+            center_text(draw, CONTENT, message, app.fonts.get(36, True), color)
+            return
         if st.get('mode') == 'finish_line':
             self._finish(draw, app)
             return
@@ -347,7 +358,7 @@ class ReaderScreen(Screen):
 
     def buttons(self, app: DisplayApp) -> list[Button]:
         st = app.state.status
-        if st is None:
+        if st is None or starting(st):
             return []
         reading, connected, testing = st.get('inventorying'), st.get('connected'), st.get('test_mode_active')
         mode = st.get('mode')
@@ -394,7 +405,8 @@ class ReaderScreen(Screen):
             y = 64 + i * 54
             text(draw, (24, y), label, label_font, MUTED)
             text(draw, (24, y + 22), value, fit_font(draw, f, value, 24, 440, bold=label in ('State', 'Web page')), ink)
-        text(draw, (488, 64), 'Profile', label_font, MUTED)
+        if not starting(st):
+            text(draw, (488, 64), 'Profile', label_font, MUTED)
 
 
 class SystemScreen(Screen):
@@ -452,16 +464,19 @@ class SystemScreen(Screen):
             value, color = info.ssid or 'Unknown network', TEXT
             lines = [('Connected', GOOD), (f'{info.wifi_interface}{signal}', None)]
         else:
-            value, color, lines = 'No network', TEXT, [('Not connected', BAD), (info.wifi_interface or '', None)]
+            value, color = 'Not connected', WARN
+            lines = [('Looking for a network…', WARN), (info.wifi_interface or '', None)]
         self._card(draw, f, self.WIFI, 'WiFi', value, color, lines)
 
         connected = bool(st and st.get('connected'))
         if connected:
-            value, lines = 'Connected', [(antenna_count(app.state.caps), None)]
+            value, color, lines = 'Connected', GOOD, [(antenna_count(app.state.caps), None)]
+        elif st is not None and not starting(st) and st.get('connection_state') == 'waiting_for_address':
+            value, color, lines = 'Not connected', WARN, [('Waiting for the reader…', WARN)]
         else:
-            summary, dot_color = reader_summary(st)
-            value, lines = 'Not connected', [] if summary == 'Reader not connected' else [(summary, dot_color)]
-        self._card(draw, f, self.READER, 'Reader', value, GOOD if connected else BAD, lines)
+            summary, dot_color = reader_summary(st, app.booting)
+            value, color, lines = 'Not connected', dot_color, [] if summary == 'Reader not connected' else [(summary, dot_color)]
+        self._card(draw, f, self.READER, 'Reader', value, color, lines)
 
     @staticmethod
     def _card(draw: ImageDraw.ImageDraw, f: Fonts, box: Box, title: str, value: str, color,
@@ -479,7 +494,7 @@ class SystemScreen(Screen):
             text(draw, (x, y), line, fit_font(draw, f, line, 20, x1 - x - 16), TEXT, 'lm')
 
 
-SCREENS: list[Screen] = [RaceScreen(), AntennaScreen(), ReaderScreen(), SystemScreen()]
+SCREENS: list[Screen] = [SystemScreen(), RaceScreen(), AntennaScreen(), ReaderScreen()]  # the first is shown at start-up
 
 
 ICON = 28
@@ -511,7 +526,7 @@ def draw_status_bar(img: Image.Image, draw: ImageDraw.ImageDraw, app: DisplayApp
     icon(icons.network(host.network_mode), x)
 
     st = app.state.status
-    if st and st.get('mode') in ('start_line', 'finish_line'):
+    if st and not starting(st) and st.get('mode') in ('start_line', 'finish_line'):
         x -= 14
         draw.line((x, 12, x, STATUS_H - 12), fill=LINE, width=2)
         x -= 14
@@ -526,7 +541,7 @@ def draw_status_bar(img: Image.Image, draw: ImageDraw.ImageDraw, app: DisplayApp
         x -= text_size(draw, label, label_font)[0] + 8 + ICON
         icon(icons.flag('start' if start else 'finish'), x)
 
-    summary, color = reader_summary(st)
+    summary, color = reader_summary(st, app.booting)
     dot(draw, (22, mid), 9, color)
     text(draw, (40, mid), summary, fit_font(draw, f, summary, 22, int(x - 56), bold=True), TEXT, 'lm')
 
@@ -539,6 +554,9 @@ def nav_buttons() -> list[Button]:
 
 def draw_offline(draw: ImageDraw.ImageDraw, app: DisplayApp) -> None:
     f = app.fonts
+    if app.booting:
+        center_text(draw, CONTENT, 'OTReader is starting…', f.get(36, True), WARN)
+        return
     center_text(draw, (0, 110, WIDTH, 170), 'OTReader is not responding', f.get(36, True), BAD)
     center_text(draw, (0, 180, WIDTH, 220), app.api.base_url, f.get(22), MUTED)
     if app.state.error:

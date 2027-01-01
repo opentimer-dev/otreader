@@ -245,6 +245,7 @@ ERROR: Invalid configuration in config.yaml:
 | `mode_switch.enabled` | true | Read the operating mode switch on a GPIO pin at startup (§7). If the pin cannot be read, OTReader logs why and uses the mode it would have used anyway |
 | `mode_switch.gpio` | 23 | BCM GPIO number (GPIO23 is pin 16 of the Raspberry Pi header). Low (switch to ground) = `start_line`, high or not connected = `finish_line`; the internal pull-up is used. |
 | `mode_switch.chip` | auto | GPIO chip device; auto searches for the line named `GPIO<n>` |
+| `application.clock_wait_seconds` | 60 | At start-up, longest wait for the host clock to be synchronised (§5); 0 = none |
 | `display.*` | | Touchscreen display program (§18); OTReader ignores this section |
 
 ---
@@ -335,11 +336,13 @@ What the unit does:
   `network-online.target`, which can hold boot for minutes on a Pi whose only cable goes to a
   reader that isn't up yet. OTReader waits for `/var/run/reader` and retries the reader
   connection itself.
-* **Waits up to 60 s for the host clock to synchronise** (`ExecStartPre` runs
-  `python -m app.clockwait`). The reader clock is set from the host clock once at start-up, and
-  only if the host clock is synchronised. On a Pi that boots at the venue, NTP usually syncs a few
-  seconds after boot. Without a time source, OTReader starts anyway after 60 s and logs that the
-  reader clock was not set.
+* **Waits for the clock with the API already up.** A Raspberry Pi boots with a stale time. OTReader
+  answers at once, but waits up to `application.clock_wait_seconds` (60 s) for NTP or GPS to set the
+  host clock before it recovers the race and connects to the reader: recovery compares the clock
+  with the last activity, and the reader clock is set from it. Meanwhile `/reader/status` has
+  `startup: waiting_for_clock`, other API requests get 503 (`starting`), and the start button does
+  nothing. Without a time source, OTReader starts anyway after that time and logs that the reader
+  clock was not set.
 * **Restarts after any failure** (5 s delay) and never gives up (`StartLimitIntervalSec=0`).
   After a crash or reboot, OTReader recovers its state and resumes inventory if it was running.
 * **Stops gracefully.** `systemctl stop` sends SIGINT. OTReader then stops the reader inventory,
@@ -912,6 +915,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
 | `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, status bar icons (network mode file, Wi-Fi from /sys and /proc, clock sync),  two-tap confirmation, errors, a tap starting the race on a full stack |
 | `test_display_system.py` | The display's System screen: board, memory, chrony and Wi-Fi details, NTP age, the cards online and offline, reconnect, forced clock updates and their errors |
+| `test_startup.py` | Starting before the host clock is right: what the API answers, no wrong race resumed, giving up, stopping, a failed start |
 | `test_mode_switch.py` | GPIO mode switch with a fake GPIO library: low/high to mode, pull-up, a spike outvoted, no hardware, finding the pin and why it cannot be found, the switch winning over the saved mode, an interrupted race undone when the mode changes |
 | `test_start_button.py` | Start button over D-Bus, with a private dbus-daemon: the signal starts the race (only in start line mode), other signals ignored, waiting for the bus and reconnecting, old GPIO settings ignored |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
@@ -1303,8 +1307,8 @@ program fails, timing carries on, and if OTReader is down, the display says so a
 * the profile: a green flag and START for the start line (with STARTED once the race has
   started), a checkered flag and FINISH for the finish line;
 * the network mode: one computer for **standalone**, three linked boxes for **network**, a grey
-  box when unknown. Another program writes `standalone` or `network` to
-  `display.network_mode_file` (`/var/run/network-mode`); the display only reads it;
+  box when unknown. Another program creates a file named `standalone` or `networked` in
+  `display.network_mode_file` (`/run/boot-mode`); a file holding that word works too;
 * in standalone mode only, **Wi-Fi**: up to three arcs for the signal of `display.wifi_interface`
   (`wlan0`; 3 from -60 dBm, 2 from -70 dBm, else 1), struck through in red when not connected;
 * the **clock**: a green tick once NTP has synchronised the Pi's clock, an amber "!" while it has
@@ -1313,7 +1317,10 @@ program fails, timing carries on, and if OTReader is down, the display says so a
 
 The network mode, Wi-Fi and clock are read from the Pi every 2 s, even while OTReader is down.
 
-**Screens.** The bar at the bottom switches screens:
+**Starting up.** The display starts early in the boot, before OTReader, on the System screen, where
+Wi-Fi, the clock and the reader turn from amber to green as they come up.
+
+**Screens.** The bar at the bottom switches screens (System is the first):
 
 * **Race.** Start line, before the start: a big **START RACE** button with the tags seen and the
   tags and reads per second. After the start: the start time, what started it (touchscreen, start

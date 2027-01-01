@@ -8,6 +8,8 @@ import pytest
 
 from display import screens as sc
 from display import system, timesync
+from display.app import DisplayApp
+from display.client import Api
 from display.host import HostStatus, Wifi
 from display.system import (
     SystemInfo, TimeSyncError, force_time_sync, parse_tracking, read_memory_gb, read_model, read_ssid,
@@ -91,7 +93,7 @@ def test_ntp_summary():
     assert sc.ntp_summary(NOW - 600, True, NOW) == ('NTP update 10 min ago', GOOD)
     assert sc.ntp_summary(NOW - 7300, True, NOW) == ('NTP update 2 h ago', WARN)
     assert sc.ntp_summary(None, True, NOW) == ('Synchronised by NTP', GOOD)
-    assert sc.ntp_summary(None, False, NOW) == ('Not updated by NTP', WARN)
+    assert sc.ntp_summary(None, False, NOW) == ('Waiting for NTP…', WARN)
     assert sc.ntp_summary(None, None, NOW) == ('NTP status unknown', MUTED)
 
 
@@ -141,7 +143,7 @@ async def test_details_are_read_only_while_shown():
         await app.poll()
         assert not reads
         app.render()
-        app.tap(700, 440)
+        app.tap(100, 440)
         assert app.screen.key == 'system'
         await app.poll()
         await settle(app)
@@ -201,6 +203,29 @@ async def test_update_clock_failure_is_shown():
         await settle(app)
         assert app.message[0] == 'Clock not updated: no time server answered'
         assert not app.busy
+
+
+async def test_start_up():
+    async with fake_app(dict(IDLE, connected=False, startup='waiting_for_clock')) as (app, _):
+        assert sc.reader_summary(app.state.status) == ('Waiting for the clock', WARN)
+        for screen in sc.SCREENS:  # the mode and race are not known yet: nothing to tap
+            app.select(screen.key)
+            app.render()
+            assert app.buttons == []
+
+
+async def test_system_is_first_and_otreader_may_still_be_starting(monkeypatch):
+    api = Api('http://127.0.0.1:1', timeout=0.5)
+    app = DisplayApp(api, None)
+    try:
+        assert app.screen.key == app.nav[0].meta['screen'] == 'system'
+        await app.poll()
+        assert app.booting and sc.reader_summary(None, app.booting) == ('OTReader starting…', WARN)
+        monkeypatch.setattr('display.app.STARTUP_SECONDS', 0)
+        assert not app.booting
+        app.render()
+    finally:
+        await api.close()
 
 
 # ------------------------------------------------------------------ forcing an update
