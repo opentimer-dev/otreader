@@ -21,6 +21,7 @@ from display.host import HostStatus
 from display.screens import (
     HEIGHT, NAV_Y, SCREENS, WIDTH, draw_message, draw_offline, draw_status_bar, nav_buttons,
 )
+from display.system import SystemInfo, TimeSyncError
 from display.ui import BAD, BG, GOOD, Button, Fonts
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ FRAME_SECONDS = 0.25  # redraw at least this often (the clock, the race timer)
 SLOW_POLL_SECONDS = 5.0  # capabilities and the web page address
 MESSAGE_SECONDS = 4.0
 HOST_POLL_SECONDS = 2.0  # network mode, Wi-Fi and clock sync
+SYSTEM_POLL_SECONDS = 5.0  # the System screen's details, while it is shown
 
 
 @dataclass
@@ -46,11 +48,18 @@ class DisplayApp:
     def __init__(self, api: Api, output: Any, *, fonts: Fonts | None = None, rotate: int = 0,
                  refresh_seconds: float = 0.5, confirm_seconds: float = 3.0, web_port: int | None = None,
                  clock: Callable[[], float] = time.time,
-                 host_reader: Callable[[], HostStatus] | None = None) -> None:
+                 host_reader: Callable[[], HostStatus] | None = None,
+                 system_reader: Callable[[], SystemInfo] | None = None,
+                 time_sync: Callable[[], Awaitable[None]] | None = None) -> None:
         self.api = api
         self.host_reader = host_reader
         self.host = HostStatus()
         self._last_host = -1e9
+        self.system_reader = system_reader
+        self.time_sync = time_sync
+        self.system: SystemInfo | None = None  # None until the System screen is first shown
+        self._last_system = -1e9
+        self._reading_system = False
         self.output = output  # Framebuffer or PngOutput, or None until the framebuffer can be opened
         self.fonts = fonts or Fonts()
         self.rotate = rotate
@@ -79,7 +88,7 @@ class DisplayApp:
         now = self.now()
         if self.armed and self.armed[1] < now:
             self.armed = None
-        if self.state.status is None:
+        if self.state.status is None and self.screen.needs_otreader:
             self.buttons = []
             draw_offline(draw, self)
         else:
@@ -131,6 +140,7 @@ class DisplayApp:
     def select(self, key: str) -> None:
         self.screen = next(s for s in SCREENS if s.key == key)
         self.armed = None
+        self._poll_now.set()
 
     def press(self, b: Button) -> None:
         if not b.enabled or b.key in self.busy or b.action is None or b.meta.get('current'):
@@ -147,7 +157,7 @@ class DisplayApp:
         self.redraw()
         try:
             await action()
-        except ApiError as exc:
+        except (ApiError, TimeSyncError) as exc:
             self.say(str(exc), BAD)
         except Exception as exc:
             log.exception('Display action %s failed', key)
@@ -197,12 +207,20 @@ class DisplayApp:
         await self.api.post('/reader/connect')
         self.say('Connected')
 
+    async def update_clock(self) -> None:
+        try:
+            await self.time_sync()
+        finally:
+            self._last_system = -1e9  # show the new update time at once
+        self.say('Clock updated from NTP')
+
     # ------------------------------------------------------------ polling
 
     async def poll(self) -> None:
         """Fetch everything the screens show.  OTReader counts as offline when the status fails."""
         s = self.state
         self._poll_host()
+        self._poll_system()
         try:
             s.status = await self.api.get('/reader/status')
             s.error = None
@@ -241,6 +259,25 @@ class DisplayApp:
             self.host = self.host_reader()
         except Exception:
             log.exception('Reading the network and clock status failed')
+
+    def _poll_system(self) -> None:
+        """The System screen's details: read in the background, and only while that screen is shown."""
+        mono = time.monotonic()
+        if (self.system_reader is None or self.screen.key != 'system' or self._reading_system
+                or mono - self._last_system < SYSTEM_POLL_SECONDS):
+            return
+        self._last_system = mono
+        self._reading_system = True
+        self._spawn(self._read_system())
+
+    async def _read_system(self) -> None:
+        try:
+            self.system = await asyncio.to_thread(self.system_reader)
+        except Exception:
+            log.exception('Reading the system details failed')
+        finally:
+            self._reading_system = False
+            self.redraw()
 
     def _web_url(self, reader_host: str | None) -> str | None:
         """The address of the web page as seen from the race network."""

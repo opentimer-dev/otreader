@@ -28,6 +28,7 @@ NAV_Y = 400
 CONTENT: Box = (0, STATUS_H, WIDTH, NAV_Y)
 METER_MIN, METER_MAX = -85.0, -25.0  # dBm, as on the web page
 HOLD_MS = 1000  # a read counts as "now" for this long
+NTP_RECENT_SECONDS = 3600  # chrony asks its servers at least every 17 minutes, so an hour allows lost replies
 
 
 # ------------------------------------------------------------------ data helpers
@@ -138,12 +139,42 @@ def fmt_short(v: int) -> str:
             return s + unit
 
 
+def fmt_age(seconds: float) -> str:
+    s = max(0, int(seconds))
+    if s < 60:
+        return 'just now'
+    for size, unit in ((86400, 'd'), (3600, 'h'), (60, 'min')):
+        if s >= size:
+            return f'{s // size} {unit} ago'
+
+
+def ntp_summary(ntp_time: float | None, synced: bool | None, now: float) -> tuple[str, tuple[int, int, int]]:
+    """Whether NTP updated the clock recently, and its colour."""
+    if ntp_time is not None:
+        age = now - ntp_time
+        return f'NTP update {fmt_age(age)}', GOOD if age <= NTP_RECENT_SECONDS else WARN
+    if synced:  # the kernel says so, but not when (no chrony)
+        return 'Synchronised by NTP', GOOD
+    return ('NTP status unknown', MUTED) if synced is None else ('Not updated by NTP', WARN)
+
+
+def antenna_count(caps: dict[str, Any] | None) -> str:
+    connected, total = (caps or {}).get('connected_antennas'), (caps or {}).get('max_antennas')
+    if connected is None:
+        return 'Antennas: unknown'
+    n = len(connected)
+    if total:
+        return f'{n} of {total} antennas connected'
+    return f'{n} antenna{"" if n == 1 else "s"} connected'
+
+
 # ------------------------------------------------------------------ screens
 
 
 class Screen:
     key = ''
     nav_label = ''
+    needs_otreader = True  # replaced by the offline message while OTReader is down
 
     def buttons(self, app: DisplayApp) -> list[Button]:
         return []
@@ -366,7 +397,89 @@ class ReaderScreen(Screen):
         text(draw, (488, 64), 'Profile', label_font, MUTED)
 
 
-SCREENS: list[Screen] = [RaceScreen(), AntennaScreen(), ReaderScreen()]
+class SystemScreen(Screen):
+    """Cards for the Pi itself, its clock and Wi-Fi, and the reader connection."""
+
+    key, nav_label = 'system', 'System'
+    needs_otreader = False  # only the Reader card depends on it
+
+    SYSTEM: Box = (16, 58, 394, 219)
+    TIME: Box = (406, 58, 784, 219)
+    WIFI: Box = (16, 231, 394, 392)
+    READER: Box = (406, 231, 784, 392)
+
+    @staticmethod
+    def _button_box(card: Box) -> Box:
+        return card[2] - 172, card[3] - 58, card[2] - 12, card[3] - 10
+
+    def buttons(self, app: DisplayApp) -> list[Button]:
+        st = app.state.status
+        buttons = []
+        if app.time_sync is not None:
+            # The clock may jump, and race times with it: ask unless OTReader is known to be idle.
+            idle = st is not None and not st.get('inventorying') and not (st.get('race') or {}).get('started')
+            buttons.append(Button('time-sync', self._button_box(self.TIME),
+                                  'Updating…' if 'time-sync' in app.busy else 'Update now', app.update_clock,
+                                  confirm=None if idle else 'Tap again', font_size=22))
+        if st is not None and st.get('connected'):
+            buttons.append(Button('system-reconnect', self._button_box(self.READER), 'Reconnect', app.reconnect,
+                                  confirm='Tap again' if st.get('inventorying') else None, font_size=22))
+        return buttons
+
+    def draw(self, draw: ImageDraw.ImageDraw, app: DisplayApp) -> None:
+        f, info, st = app.fonts, app.system, app.state.status
+        loading = 'Reading…' if info is None and app.system_reader is not None else None
+
+        value = loading or (info and info.model) or 'Unknown system'
+        cores = f'{info.cores} cores' if info and info.cores else 'Cores: unknown'
+        memory = f'{info.memory_gb:g} GB memory' if info and info.memory_gb else 'Memory: unknown'
+        self._card(draw, f, self.SYSTEM, 'System', value, TEXT, [] if loading else [(cores, None), (memory, None)])
+
+        now = app.now()
+        local = time.localtime(now)
+        ntp = ntp_summary(info.ntp_time if info else None, app.host.clock_synced, now)
+        if app.armed and app.armed[0] == 'time-sync':
+            ntp = 'Race times may jump', WARN
+        self._card(draw, f, self.TIME, 'Time', time.strftime('%H:%M:%S', local), TEXT, [ntp])
+        text(draw, (self.TIME[2] - 16, self.TIME[1] + 12), time.strftime('%a %d %b %Y', local), f.get(18), MUTED, 'ra')
+
+        if loading:
+            value, color, lines = loading, TEXT, []
+        elif info is None or info.wifi is None:
+            value, color, lines = 'No Wi-Fi adapter', MUTED, []
+        elif info.wifi.connected:
+            signal = '' if info.wifi.dbm is None else f' · {info.wifi.dbm} dBm'
+            value, color = info.ssid or 'Unknown network', TEXT
+            lines = [('Connected', GOOD), (f'{info.wifi_interface}{signal}', None)]
+        else:
+            value, color, lines = 'No network', TEXT, [('Not connected', BAD), (info.wifi_interface or '', None)]
+        self._card(draw, f, self.WIFI, 'WiFi', value, color, lines)
+
+        connected = bool(st and st.get('connected'))
+        if connected:
+            value, lines = 'Connected', [(antenna_count(app.state.caps), None)]
+        else:
+            summary, dot_color = reader_summary(st)
+            value, lines = 'Not connected', [] if summary == 'Reader not connected' else [(summary, dot_color)]
+        self._card(draw, f, self.READER, 'Reader', value, GOOD if connected else BAD, lines)
+
+    @staticmethod
+    def _card(draw: ImageDraw.ImageDraw, f: Fonts, box: Box, title: str, value: str, color,
+              lines: list[tuple[str, tuple[int, int, int] | None]]) -> None:
+        """A title, a large value and lines below it; a line with a colour gets a dot in it."""
+        x0, y0, x1, _ = box
+        draw.rounded_rectangle(box, radius=10, fill=CARD, outline=LINE, width=1)
+        text(draw, (x0 + 16, y0 + 12), title, f.get(18), MUTED)
+        text(draw, (x0 + 16, y0 + 54), value, fit_font(draw, f, value, 30, x1 - x0 - 32, bold=True), color, 'lm')
+        for i, (line, dot_color) in enumerate(lines):
+            x, y = x0 + 16, y0 + 84 + i * 30
+            if dot_color is not None:
+                dot(draw, (x + 7, y), 7, dot_color)
+                x += 24
+            text(draw, (x, y), line, fit_font(draw, f, line, 20, x1 - x - 16), TEXT, 'lm')
+
+
+SCREENS: list[Screen] = [RaceScreen(), AntennaScreen(), ReaderScreen(), SystemScreen()]
 
 
 ICON = 28

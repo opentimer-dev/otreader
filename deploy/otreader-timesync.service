@@ -1,0 +1,25 @@
+# Updates the clock from NTP now, through chrony. Started by the "Update now" button on the
+# display's System screen; never enabled, so it has no [Install] section.
+#
+# Setting the clock needs root, which otreader-display does not have. The polkit rule lets the
+# otreader user start this one unit and nothing else. See README "Touchscreen display".
+#
+# Install:
+#   sudo cp deploy/otreader-timesync.service /etc/systemd/system/
+#   sudo cp deploy/50-otreader-timesync.rules /etc/polkit-1/rules.d/
+#   sudo systemctl daemon-reload
+
+[Unit]
+Description=Update the clock from NTP now
+Documentation=file:///opt/otreader/README.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/otreader
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/otreader/.venv/bin/python -m display.timesync
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes

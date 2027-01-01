@@ -275,7 +275,7 @@ async def test_tap_elsewhere_cancels():
 async def test_navigation_and_api_error_is_shown():
     async with fake_app(dict(START_STATUS)) as (app, server):
         app.render()
-        app.tap(700, 440)
+        app.tap(500, 440)
         assert app.screen.key == 'reader'
         app.render()
         app.tap(700, 124)  # Finish profile: armed because the reader is reading

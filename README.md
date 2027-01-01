@@ -911,6 +911,7 @@ The output has one row per tag read in start line mode, in start order: `epc`, `
 | `test_live_status.py` | Tags per second history |
 | `test_rebuild_start.py` | Rebuilding starts from the read log, including a start pressed early |
 | `test_display.py` | Touchscreen display: RGB565/32-bit pixel packing and padded rows, framebuffer writes, touch decoding (multi-touch, single-touch scaling, rotation, finding the device), every screen in several states, status bar icons (network mode file, Wi-Fi from /sys and /proc, clock sync),  two-tap confirmation, errors, a tap starting the race on a full stack |
+| `test_display_system.py` | The display's System screen: board, memory, chrony and Wi-Fi details, NTP age, the cards online and offline, reconnect, forced clock updates and their errors |
 | `test_mode_switch.py` | GPIO mode switch with a fake GPIO library: low/high to mode, pull-up, a spike outvoted, no hardware, finding the pin and why it cannot be found, the switch winning over the saved mode, an interrupted race undone when the mode changes |
 | `test_start_button.py` | Start button over D-Bus, with a private dbus-daemon: the signal starts the race (only in start line mode), other signals ignored, waiting for the bus and reconnecting, old GPIO settings ignored |
 | `test_callbacks.py` | Retries, failure, manual retry, bounded queue spill, timeouts, signing, URL validation |
@@ -1324,9 +1325,26 @@ The network mode, Wi-Fi and clock are read from the Pi every 2 s, even while OTR
 * **Reader.** Reader model, serial number, state and address, and the **web page address** of
   this device, so you can find it from a phone. Buttons for the profile (Start / Finish), Start
   or Stop reading, and Reconnect (Connect now when not connected).
+* **System.** Four cards, shown even while OTReader is down:
+  * *System*: the board (e.g. Raspberry Pi 5 Model B), number of cores and memory.
+  * *Time*: the time and date, and when NTP last updated the clock (from `chronyc tracking`): a
+    green dot within the last hour, amber when longer ago or never. **Update now** forces an
+    update (below).
+  * *WiFi*: connected or not, the network name (SSID), interface and signal. `display.wifi_interface`
+    is looked at first, then any other Wi-Fi adapter.
+  * *Reader*: whether the LLRP reader is connected and how many antennas are, with **Reconnect**
+    while it is connected.
+
+**Update now** asks chrony's time servers for fresh measurements and then *steps* the clock, so
+the time can jump. While the reader is reading or the race has started it therefore needs a second
+tap; avoid it during a race. OTReader sets the reader's own clock only at start-up: after a large
+jump, set it again with `POST /api/v1/reader/sync-time` (while not reading) and reconnect the
+reader. Setting the clock needs root, which the display does not have, so the button starts
+`otreader-timesync.service`; a polkit rule lets the `otreader` user start that one unit. Without
+chrony, the card shows only whether the kernel clock is synchronised and the button reports an error.
 
 **Two taps for anything that matters.** START RACE, Undo start, Stop reading, a profile change
-while reading and Reconnect while reading turn amber with "Tap again" on the first tap, and act
+while reading, Reconnect while reading and Update now (unless idle) turn amber with "Tap again" on the first tap, and act
 only on a second tap within `display.confirm_seconds` (3 s). A tap anywhere else cancels.
 
 **Settings** are in the `display` section of OTReader's `config.yaml` (OTReader ignores them);
@@ -1342,6 +1360,9 @@ screen of another size is scaled to fit. Fonts are DejaVu Sans, installed on Ras
 ```bash
 sudo usermod -aG video,input otreader          # framebuffer and touchscreen
 sudo cp /opt/otreader/deploy/otreader-display.service /etc/systemd/system/
+# for the System screen's Update now button (needs chrony and polkitd):
+sudo cp /opt/otreader/deploy/otreader-timesync.service /etc/systemd/system/
+sudo cp /opt/otreader/deploy/50-otreader-timesync.rules /etc/polkit-1/rules.d/
 sudo systemctl daemon-reload
 sudo systemctl enable --now otreader-display
 ```
@@ -1368,10 +1389,11 @@ app/
               rebuild_start.py, live_status.py
   persistence/ repository.py, recovery.py, read_log.py, race_state.py
   callbacks/  dispatcher.py, url_validation.py
-display/      touchscreen display program: app.py, screens.py, ui.py, icons.py, host.py, framebuffer.py,
-              touch.py, client.py
+display/      touchscreen display program: app.py, screens.py, ui.py, icons.py, host.py, system.py,
+              timesync.py, framebuffer.py, touch.py, client.py
 tests/        unit + integration (simulator), hardware/ (opt-in)
-deploy/       otreader.service, otreader-display.service, logrotate.conf
+deploy/       otreader.service, otreader-display.service, otreader-timesync.service,
+              50-otreader-timesync.rules, logrotate.conf
 config.yaml, requirements.txt, pyproject.toml
 mock_reader.yaml, config.mock.yaml   mock reader scenario and matching OTReader config
 ```
